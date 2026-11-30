@@ -17,3 +17,4 @@ local-data/
 # Personal Claude Code settings
 .claude/settings.local.json
 *.tsbuildinfo
+CLAUDE.local.md
