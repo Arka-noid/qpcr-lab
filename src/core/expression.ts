@@ -10,12 +10,35 @@
 //      (done on a log2 scale). With E = 2 for every target this is 2^-ΔΔCq.
 //   4. Biological level: samples are grouped by condition; mean and SD of
 //      log2 NRQ, fold change = 2^mean, Welch t-test against the control on
-//      log2 values (no correction for multiple testing).
+//      log2 values, and a one-way ANOVA across all conditions per target
+//      (no correction for multiple testing).
+// Works on well records, so wells from several plates can be pooled (see
+// study.ts for inter-run calibration); geneExpression() is the one-plate form.
 // Technical error (from replicate SDs) is propagated per sample as an SE of
 // log2 NRQ.
 
 import { WELLS } from "./plate";
-import type { Layout } from "./layout";
+import { benjaminiHochberg, meanCI, shapiroWilk, studentTTest, tukeyHSD } from "./stats";
+import type { Layout, WellType } from "./layout";
+
+/** One well: its Cq and what is in it. `id` is the well name, or "run:well" when plates are pooled. */
+export interface WellRecord {
+  id: string;
+  cq: number;
+  sample: string;
+  target: string;
+  type: WellType;
+  condition: string;
+}
+
+export function recordsFromPlate(cq: ArrayLike<number>, layout: Layout, run?: string): WellRecord[] {
+  const out: WellRecord[] = [];
+  WELLS.forEach((w, i) => {
+    const d = layout[w];
+    if (d) out.push({ id: run ? `${run}:${w}` : w, cq: cq[i], sample: d.sample, target: d.target, type: d.type, condition: d.condition });
+  });
+  return out;
+}
 
 export interface ReplicateStat {
   sample: string;
@@ -46,6 +69,9 @@ export interface ConditionExpression {
   sdLog2: number;
   fold: number;
   pValue: number;      // vs control; NaN if not testable
+  ciLo: number;        // confidence interval of meanLog2 (t-based; NaN if n < 2)
+  ciHi: number;
+  normalityP: number;  // Shapiro-Wilk p on the log2 values (NaN if n < 3)
 }
 
 export interface ExpressionOptions {
@@ -55,12 +81,29 @@ export interface ExpressionOptions {
   efficiencies?: Record<string, number>;
   defaultEfficiency?: number;
   excludeWells?: Set<string>;
+  /** "welch" (default; unequal variances) or "student" (pooled variance, what CFX Maestro uses). */
+  tTest?: "welch" | "student";
+  /** Confidence level for group intervals (default 0.95). */
+  ciLevel?: number;
+}
+
+export interface TargetAnova {
+  target: string;
+  k: number;           // conditions with values
+  n: number;           // samples in total
+  F: number;
+  df1: number;
+  df2: number;
+  pValue: number;      // NaN if not testable (k < 2 or no within-group freedom)
+  pBH: number;         // Benjamini-Hochberg across targets
+  tukey: { a: string; b: string; diffLog2: number; lo: number; hi: number; p: number }[]; // a - b, family-wise p
 }
 
 export interface ExpressionResult {
   replicates: ReplicateStat[];
   samples: SampleExpression[];
   conditions: ConditionExpression[];
+  anova: TargetAnova[];
   targets: string[];     // targets of interest (non-reference)
   warnings: string[];
 }
@@ -72,10 +115,14 @@ export function conditionOf(d: { sample: string; condition: string }): string {
 }
 
 export function replicateStats(cq: ArrayLike<number>, layout: Layout, exclude = new Set<string>()): ReplicateStat[] {
+  return replicateStatsOf(recordsFromPlate(cq, layout), exclude);
+}
+
+export function replicateStatsOf(records: WellRecord[], exclude = new Set<string>()): ReplicateStat[] {
   const groups = new Map<string, ReplicateStat & { values: number[] }>();
-  WELLS.forEach((w, i) => {
-    const d = layout[w];
-    if (!d || !d.sample || !d.target || !USABLE.has(d.type) || exclude.has(w)) return;
+  records.forEach((d) => {
+    const w = d.id;
+    if (!d.sample || !d.target || !USABLE.has(d.type) || exclude.has(w)) return;
     const key = `${d.sample}\u0000${d.target}`;
     let g = groups.get(key);
     if (!g) {
@@ -83,8 +130,8 @@ export function replicateStats(cq: ArrayLike<number>, layout: Layout, exclude = 
       groups.set(key, g);
     }
     g.wells.push(w);
-    if (Number.isNaN(cq[i])) g.nNoCq++;
-    else g.values.push(cq[i]);
+    if (Number.isNaN(d.cq)) g.nNoCq++;
+    else g.values.push(d.cq);
   });
   return [...groups.values()].map(({ values, ...g }) => {
     const n = values.length;
@@ -95,8 +142,12 @@ export function replicateStats(cq: ArrayLike<number>, layout: Layout, exclude = 
 }
 
 export function geneExpression(cq: ArrayLike<number>, layout: Layout, opts: ExpressionOptions): ExpressionResult {
+  return geneExpressionOf(recordsFromPlate(cq, layout), opts);
+}
+
+export function geneExpressionOf(records: WellRecord[], opts: ExpressionOptions): ExpressionResult {
   const warnings: string[] = [];
-  const reps = replicateStats(cq, layout, opts.excludeWells);
+  const reps = replicateStatsOf(records, opts.excludeWells);
   const eff = (t: string) => opts.efficiencies?.[t] ?? opts.defaultEfficiency ?? 2;
   const refs = opts.references;
   const allTargets = [...new Set(reps.map((r) => r.target))].sort(natural);
@@ -161,6 +212,7 @@ export function geneExpression(cq: ArrayLike<number>, layout: Layout, opts: Expr
   const conds = [...new Set(sampleRows.map((r) => r.condition))].sort((a, b) =>
     a === opts.controlCondition ? -1 : b === opts.controlCondition ? 1 : natural(a, b));
   const conditionRows: ConditionExpression[] = [];
+  const anova: TargetAnova[] = [];
   for (const t of targets) {
     const vals = (c: string) => sampleRows.filter((r) => r.target === t && r.condition === c && !Number.isNaN(r.log2Nrq)).map((r) => r.log2Nrq);
     const ctrlVals = vals(opts.controlCondition);
@@ -169,11 +221,23 @@ export function geneExpression(cq: ArrayLike<number>, layout: Layout, opts: Expr
       if (!v.length) continue;
       const m = v.reduce((a, b) => a + b, 0) / v.length;
       const sd = v.length > 1 ? Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length - 1)) : NaN;
-      const p = c === opts.controlCondition ? NaN : welchTTest(v, ctrlVals).p;
-      conditionRows.push({ condition: c, target: t, n: v.length, meanLog2: m, sdLog2: sd, fold: 2 ** m, pValue: p });
+      const test = opts.tTest === "student" ? studentTTest : welchTTest;
+      const p = c === opts.controlCondition ? NaN : test(v, ctrlVals).p;
+      const ci = meanCI(v, opts.ciLevel ?? 0.95);
+      conditionRows.push({ condition: c, target: t, n: v.length, meanLog2: m, sdLog2: sd, fold: 2 ** m, pValue: p,
+        ciLo: ci.lo, ciHi: ci.hi, normalityP: shapiroWilk(v).p });
+    }
+    const named = conds.map((c) => [c, vals(c)] as const).filter(([, g]) => g.length);
+    if (named.length >= 2) {
+      const groups = named.map(([, g]) => g);
+      const tukey = tukeyHSD(groups, opts.ciLevel ?? 0.95).map((x) => ({
+        a: named[x.a][0], b: named[x.b][0], diffLog2: x.diff, lo: x.lo, hi: x.hi, p: x.p,
+      }));
+      anova.push({ target: t, ...oneWayAnova(groups), pBH: NaN, tukey });
     }
   }
-  return { replicates: reps, samples: sampleRows, conditions: conditionRows, targets, warnings };
+  benjaminiHochberg(anova.map((x) => x.pValue)).forEach((v, i) => (anova[i].pBH = v));
+  return { replicates: reps, samples: sampleRows, conditions: conditionRows, anova, targets, warnings };
 }
 
 // ------------------------------------------------------------------ statistics
@@ -188,6 +252,21 @@ export function welchTTest(a: number[], b: number[]): { t: number; df: number; p
   const t = (ma - mb) / Math.sqrt(va + vb);
   const df = (va + vb) ** 2 / (va ** 2 / (a.length - 1) + vb ** 2 / (b.length - 1));
   return { t, df, p: betaInc(df / 2, 0.5, df / (df + t * t)) };
+}
+
+/** One-way ANOVA (F test) across groups. p is NaN when there is no within-group freedom. */
+export function oneWayAnova(groups: number[][]): { k: number; n: number; F: number; df1: number; df2: number; pValue: number } {
+  const g = groups.filter((x) => x.length);
+  const k = g.length, n = g.reduce((a, x) => a + x.length, 0);
+  const df1 = k - 1, df2 = n - k;
+  if (k < 2 || df2 < 1) return { k, n, F: NaN, df1, df2, pValue: NaN };
+  const grand = g.flat().reduce((a, b) => a + b, 0) / n;
+  const mean = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
+  const ssb = g.reduce((a, x) => a + x.length * (mean(x) - grand) ** 2, 0);
+  const ssw = g.reduce((a, x) => { const m = mean(x); return a + x.reduce((s, v) => s + (v - m) ** 2, 0); }, 0);
+  if (ssw === 0) return { k, n, F: ssb === 0 ? NaN : Infinity, df1, df2, pValue: ssb === 0 ? NaN : 0 };
+  const F = (ssb / df1) / (ssw / df2);
+  return { k, n, F, df1, df2, pValue: betaInc(df2 / 2, df1 / 2, df2 / (df2 + df1 * F)) };
 }
 
 /** Regularised incomplete beta I_x(a, b) (continued fraction, Numerical Recipes). */

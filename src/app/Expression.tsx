@@ -1,56 +1,153 @@
 import { useMemo, useState } from "react";
-import { WELLS, conditionOf, geneExpression, type Analysis, type ExpressionResult, type Layout } from "../core";
+import {
+  WELLS, combinePlates, conditionOf, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
+  type Analysis, type Assay, type ExpressionResult, type Layout, type PlateInput,
+} from "../core";
 import { version } from "../../package.json";
-import { SERIES } from "./colors";
+import { BarChart, BoxChart, ChartFrame, Clustergram, VolcanoChart, type ErrMode, type Scheme } from "./ExprCharts";
+import { RefGeneSelector } from "./RefGeneSelector";
 import { downloadText } from "./storage";
 
-const REF_GUESS = /^(gapdh|actb|b2m|hprt1?|rplp0|rpl\d+|18s|tbp|ppia|ywhaz|ubc|sdha|hmbs|gusb|pgk1|tubb|eef1a1)$/i;
 const CTRL_GUESS = /ctrl|control|untreated|vehicle|mock|wt|baseline|dmso/i;
+const USABLE = new Set(["", "Unknown"]);
 
-type EffMode = "assume" | "measured" | "custom";
+type EffMode = "assume" | "measured" | "library" | "custom";
+type ChartKind = "bar" | "box" | "volcano" | "cluster";
 
-interface Props {
-  runName: string;
+export interface RunData {
+  name: string;
   an: Analysis;
   layout: Layout;
-  exclude: Set<string>;  // wells excluded in the QC tab
+  exclude: Set<string>; // wells excluded in the QC tab
 }
 
-export function Expression({ runName, an, layout, exclude }: Props) {
-  const usable = Object.entries(layout).filter(([, d]) => d.target && d.sample && ["", "Unknown"].includes(d.type));
-  const targets = [...new Set(usable.map(([, d]) => d.target))].sort(natural);
-  const conditions = [...new Set(usable.map(([, d]) => conditionOf(d)))].sort(natural);
+interface Props {
+  runs: RunData[];
+  active: number;
+  assays: Assay[];      // assay library: reference flags and efficiencies as defaults
+}
 
-  const [refs, setRefs] = useState<string[]>(() => targets.filter((t) => REF_GUESS.test(t)));
+export function Expression({ runs, active, assays }: Props) {
+  const cur = runs[active];
+  const named = runs.filter((r) => Object.keys(r.layout).length);
+  const [source, setSource] = useState<"run" | "study">("run");
+  const [studyRuns, setStudyRuns] = useState<string[]>(() => named.map((r) => r.name));
+  const [calChoice, setCalChoice] = useState<string[] | null>(null); // null = all detected calibrators
+  const [tTest, setTTest] = useState<"welch" | "student">("welch");
+  const [errMode, setErrMode] = useState<ErrMode>("sd");
+  const [mult, setMult] = useState(1);
+  const [chart, setChart] = useState<ChartKind>("bar");
+  const [fc, setFc] = useState(2);
+  const [pThr, setPThr] = useState(0.05);
+  const [volcanoOnly, setVolcanoOnly] = useState("");
+  const [clusterBy, setClusterBy] = useState<"both" | "targets" | "samples" | "none">("both");
+  const [scheme, setScheme] = useState<Scheme>("red-green");
+
+  const study = source === "study";
+  const plates: PlateInput[] = useMemo(() => (study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur])
+    .map((r) => ({ run: r.name, cq: r.an.cq, layout: r.layout, exclude: r.exclude })), [study, runs, studyRuns, cur]);
+  const detected = useMemo(() => (study ? suggestCalibrators(plates) : []), [study, plates]);
+  const calibrators = (calChoice ?? detected).filter((c) => detected.includes(c));
+  const combined = useMemo(() => (study ? combinePlates(plates, calibrators) : null), [study, plates, calibrators.join("|")]);
+  const records = useMemo(() => combined?.records ?? recordsFromPlate(cur.an.cq, cur.layout), [combined, cur]);
+  const exclude = study ? undefined : cur.exclude;
+
+  const usable = records.filter((d) => d.target && d.sample && USABLE.has(d.type));
+  const targets = [...new Set(usable.map((d) => d.target))].sort(natural);
+  const conditions = [...new Set(usable.map((d) => conditionOf(d)))].sort(natural);
+
+  const lib = (t: string) => assays.find((a) => a.name.toLowerCase() === t.toLowerCase());
+  const libEff = Object.fromEntries(targets.flatMap((t) => { const e = lib(t)?.efficiency; return e ? [[t, e]] : []; })) as Record<string, number>;
+  const [refs, setRefs] = useState<string[]>(() => {
+    const fromLib = targets.filter((t) => lib(t)?.reference);
+    return fromLib.length ? fromLib : targets.filter(isLikelyReference);
+  });
+  const refsUsed = refs.filter((t) => targets.includes(t));
   const [control, setControl] = useState(() => conditions.find((c) => CTRL_GUESS.test(c)) ?? conditions[0] ?? "");
-  const [mode, setMode] = useState<EffMode>("assume");
-  const [custom, setCustom] = useState<Record<string, string>>({});
+  const [mode, setMode] = useState<EffMode>(() => (Object.keys(libEff).length ? "library" : "assume"));
+  const [custom, setCustom] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(libEff).map(([t, e]) => [t, String(e)])));
 
+  // curve-based efficiency: mean over the wells of each target on the plates in use
   const measured = useMemo(() => {
     const out: Record<string, number> = {};
+    const src = study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur];
     for (const t of targets) {
-      const v = WELLS.map((w, i) => (layout[w]?.target === t ? an.efficiency[i] : NaN)).filter((x) => !Number.isNaN(x));
+      const v = src.flatMap((r) => WELLS.map((w, i) => (r.layout[w]?.target === t ? r.an.efficiency[i] : NaN))).filter((x) => !Number.isNaN(x));
       if (v.length) out[t] = v.reduce((a, b) => a + b, 0) / v.length;
     }
     return out;
-  }, [targets.join("|"), layout, an]);
+  }, [targets.join("|"), study, runs, studyRuns, cur]);
 
   const efficiencies = useMemo(() => {
     if (mode === "assume") return {};
     if (mode === "measured") return measured;
+    if (mode === "library") return libEff;
     return Object.fromEntries(Object.entries(custom).map(([t, v]) => [t, Number(v)]).filter(([, v]) => (v as number) > 1 && (v as number) <= 2.2));
-  }, [mode, measured, custom]);
+  }, [mode, measured, custom, JSON.stringify(libEff)]);
 
   const res: ExpressionResult | null = useMemo(() => {
     if (!targets.length) return null;
-    return geneExpression(an.cq, layout, { references: refs, controlCondition: control, efficiencies, excludeWells: exclude });
-  }, [an, layout, refs, control, efficiencies, exclude]);
+    return geneExpressionOf(records, { references: refsUsed, controlCondition: control, efficiencies, excludeWells: exclude, tTest });
+  }, [records, refsUsed.join("|"), control, efficiencies, exclude, tTest]);
+
+  const dataName = study ? `study_${plates.length}_runs` : cur.name;
+  const sourceCard = (
+    <div className="card source">
+      <div className="source-modes">
+        <label className="opt"><input type="radio" checked={!study} onChange={() => setSource("run")} /> This run <span className="muted">({cur.name})</span></label>
+        <label className="opt" title={named.length < 2 ? "Open two or more runs with plate layouts to combine them" : ""}>
+          <input type="radio" checked={study} disabled={named.length < 2} onChange={() => setSource("study")} />
+          Gene study: combine runs{named.length < 2 && <span className="muted"> (open two or more named runs)</span>}
+        </label>
+      </div>
+      {study && (
+        <div className="study">
+          <div className="checks-row">
+            <span className="muted small">Runs:</span>
+            {named.map((r) => (
+              <label key={r.name} className="pill">
+                <input type="checkbox" checked={studyRuns.includes(r.name)}
+                  onChange={(e) => setStudyRuns(e.target.checked ? [...studyRuns, r.name] : studyRuns.filter((x) => x !== r.name))} /> {r.name}
+              </label>
+            ))}
+          </div>
+          <div className="checks-row">
+            <span className="muted small">Inter-run calibrators:</span>
+            {detected.length === 0 && <span className="muted small">none found: no sample (same name and condition) is on every run</span>}
+            {detected.map((s) => (
+              <label key={s} className="pill">
+                <input type="checkbox" checked={calibrators.includes(s)}
+                  onChange={(e) => setCalChoice(e.target.checked ? [...calibrators, s] : calibrators.filter((c) => c !== s))} /> {s}
+              </label>
+            ))}
+          </div>
+          {combined && combined.factors.length > 0 && (
+            <details>
+              <summary className="small">Plate corrections applied ({combined.factors.length})</summary>
+              <table className="small-table">
+                <thead><tr><th>Run</th><th>Target</th><th>Cq shift</th><th>Calibrators</th></tr></thead>
+                <tbody>{combined.factors.map((f) => (
+                  <tr key={f.run + f.target}><td>{f.run}</td><td>{f.target}</td><td>{f.shift >= 0 ? "−" : "+"}{Math.abs(f.shift).toFixed(3)}</td><td>{f.calibrators.join(", ")}</td></tr>
+                ))}</tbody>
+              </table>
+            </details>
+          )}
+          <p className="hint">Calibrators are samples measured on every run (same sample, target and condition), as in CFX Maestro.
+            Each plate's Cq values for a target are shifted so its calibrators sit at their mean over all plates.</p>
+        </div>
+      )}
+    </div>
+  );
 
   if (!targets.length) {
     return (
-      <div className="card empty-card">
-        <p><strong>Name the wells first.</strong> Gene expression needs each well's sample and target (and, for statistics,
-          the condition each sample belongs to). Use the <em>Plate layout</em> tab.</p>
+      <div className="expr">
+        {named.length >= 2 && sourceCard}
+        <div className="card empty-card">
+          <p><strong>Name the wells first.</strong> Gene expression needs each well's sample and target (and, for statistics,
+            the condition each sample belongs to). Use the <em>Plate layout</em> tab.</p>
+        </div>
       </div>
     );
   }
@@ -59,9 +156,13 @@ export function Expression({ runName, an, layout, exclude }: Props) {
   const fmt = (v: number, d = 2) => (Number.isFinite(v) ? (Math.round(v * 10 ** d) / 10 ** d + 0).toFixed(d) : "–");
   const fmtP = (p: number) => (Number.isNaN(p) ? "–" : p < 0.001 ? "<0.001" : p.toFixed(3));
   const effLabel = (t: string) => (efficiencies[t] ?? 2).toFixed(2);
+  const testName = tTest === "student" ? "Student" : "Welch";
+  const warnings = [...(combined?.warnings ?? []), ...(res?.warnings ?? [])];
+  const others = conditions.filter((c) => c !== control);
 
   return (
     <div className="expr">
+      {sourceCard}
       <div className="card controls">
         <div>
           <h2>Reference genes</h2>
@@ -79,14 +180,26 @@ export function Expression({ runName, an, layout, exclude }: Props) {
           <select value={control} onChange={(e) => setControl(e.target.value)}>
             {conditions.map((c) => <option key={c}>{c}</option>)}
           </select>
+          <h2 className="mt">t-test</h2>
+          <select value={tTest} onChange={(e) => setTTest(e.target.value as "welch" | "student")}>
+            <option value="welch">Welch (unequal variances)</option>
+            <option value="student">Student (equal variances, as CFX Maestro)</option>
+          </select>
         </div>
         <div>
           <h2>Efficiency</h2>
           <select value={mode} onChange={(e) => setMode(e.target.value as EffMode)}>
             <option value="assume">Assume 100 % (2^−ΔΔCq)</option>
             <option value="measured">Measured from curves (mean per target)</option>
+            <option value="library">From assay library</option>
             <option value="custom">Enter per target (e.g. from a standard curve)</option>
           </select>
+          {mode === "library" && (() => {
+            const missing = targets.filter((t) => !libEff[t]);
+            return <p className="hint">{missing.length
+              ? <>No library efficiency for {missing.join(", ")}: 2.00 (100 %) is used for {missing.length === 1 ? "it" : "them"}.</>
+              : "Every target has a library efficiency."}</p>;
+          })()}
           {mode === "measured" && <p className="hint">Curve-based efficiency reads ~0.05–0.1 low and scatters; prefer a dilution series.</p>}
           {mode === "custom" && (
             <div className="effs">
@@ -99,16 +212,17 @@ export function Expression({ runName, an, layout, exclude }: Props) {
           )}
         </div>
         <div className="export">
-          <button disabled={!res?.samples.length} onClick={() => res && downloadText(`${runName}_expression.csv`, toCsv(runName, res, refs, control, mode, effLabel))}>
+          <button disabled={!res?.samples.length} onClick={() => res && downloadText(`${dataName}_expression.csv`,
+            toCsv(study ? plates.map((p) => p.run).join(" + ") : cur.name, res, refsUsed, control, mode, effLabel, testName, calibrators))}>
             Export CSV
           </button>
         </div>
       </div>
 
-      {res && res.warnings.length > 0 && (
-        <details className="warning" open={res.warnings.length < 4}>
-          <summary>{res.warnings.length} note{res.warnings.length > 1 ? "s" : ""} about the data</summary>
-          <ul>{res.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+      {warnings.length > 0 && (
+        <details className="warning" open={warnings.length < 4}>
+          <summary>{warnings.length} note{warnings.length > 1 ? "s" : ""} about the data</summary>
+          <ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul>
         </details>
       )}
 
@@ -116,29 +230,108 @@ export function Expression({ runName, an, layout, exclude }: Props) {
         <>
           <div className="card">
             <div className="card-head">
-              <h2>Fold change vs {control} (normalised to {refs.join(", ")})</h2>
-              <span className="muted">bars: mean of biological replicates · whiskers: SD · dots: samples</span>
+              <h2>Expression vs {control} (normalised to {refsUsed.join(", ") || "–"})</h2>
+              <nav className="seg" role="tablist">
+                {([["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["cluster", "Clustergram"]] as [ChartKind, string][]).map(([k, l]) => (
+                  <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => setChart(k)}>{l}</button>
+                ))}
+              </nav>
             </div>
-            <FoldChart res={res} control={control} />
+            {chart === "bar" && (
+              <ChartFrame name={`${dataName}_bar`} controls={<>
+                <label>Error bars <select value={errMode} onChange={(e) => setErrMode(e.target.value as ErrMode)}>
+                  <option value="sd">SD</option><option value="sem">SEM</option><option value="ci">95 % CI</option></select></label>
+                {errMode !== "ci" && <label>× <select value={mult} onChange={(e) => setMult(Number(e.target.value))}>
+                  {[1, 2, 3].map((m) => <option key={m}>{m}</option>)}</select></label>}
+                <span className="muted small">bars: mean log2 of biological replicates · dots: samples</span>
+              </>}>
+                {(ref) => <BarChart res={res} control={control} errMode={errMode} mult={mult} svgRef={ref} />}
+              </ChartFrame>
+            )}
+            {chart === "box" && (
+              <ChartFrame name={`${dataName}_box`} controls={<span className="muted small">Box: Q1–Q3 with median · whiskers: furthest values within 1.5 × IQR · circles beyond: outliers</span>}>
+                {(ref) => <BoxChart res={res} control={control} svgRef={ref} />}
+              </ChartFrame>
+            )}
+            {chart === "volcano" && (
+              <ChartFrame name={`${dataName}_volcano`} controls={<>
+                <label>Condition <select value={volcanoOnly} onChange={(e) => setVolcanoOnly(e.target.value)}>
+                  <option value="">All vs {control}</option>{others.map((c) => <option key={c}>{c}</option>)}</select></label>
+                <label>Fold change ≥ <input type="number" className="num-s" min={1} step={0.1} value={fc} onChange={(e) => setFc(Math.max(1, Number(e.target.value) || 1))} /></label>
+                <label>p &lt; <input type="number" className="num-s" min={0.0001} max={1} step={0.01} value={pThr} onChange={(e) => setPThr(Math.min(1, Math.max(1e-6, Number(e.target.value) || 0.05)))} /></label>
+                <SchemeSelect scheme={scheme} setScheme={setScheme} />
+              </>}>
+                {(ref) => <VolcanoChart res={res} control={control} fcThreshold={fc} pThreshold={pThr} scheme={scheme} svgRef={ref} only={volcanoOnly} />}
+              </ChartFrame>
+            )}
+            {chart === "cluster" && (
+              <ChartFrame name={`${dataName}_clustergram`} controls={<>
+                <label>Cluster by <select value={clusterBy} onChange={(e) => setClusterBy(e.target.value as typeof clusterBy)}>
+                  <option value="both">Both</option><option value="targets">Targets</option><option value="samples">Samples</option><option value="none">None</option></select></label>
+                <SchemeSelect scheme={scheme} setScheme={setScheme} />
+                <span className="muted small">log2 expression vs {control}; average linkage, Euclidean distance</span>
+              </>}>
+                {(ref) => <Clustergram res={res} clusterBy={clusterBy} scheme={scheme} svgRef={ref} />}
+              </ChartFrame>
+            )}
           </div>
 
           <div className="card">
             <h2>By condition</h2>
             <table>
-              <thead><tr><th>Target</th><th>Condition</th><th>n</th><th>Fold change</th><th>log2 FC (mean ± SD)</th><th>p (Welch, vs {control})</th><th>Efficiency used</th></tr></thead>
+              <thead><tr><th>Target</th><th>Condition</th><th>n</th><th>Fold change</th><th>log2 FC (mean ± SD)</th><th>95 % CI (fold)</th>
+                <th>p ({testName}, vs {control})</th><th title="Shapiro-Wilk test of the log2 values; small p = unlikely to be normal">Normality p</th><th>Efficiency used</th></tr></thead>
               <tbody>
                 {res.conditions.map((c) => (
                   <tr key={c.target + c.condition}>
                     <td>{c.target}</td><td>{c.condition}</td><td>{c.n}</td><td><b>{fmt(c.fold)}</b></td>
-                    <td>{fmt(c.meanLog2)} ± {fmt(c.sdLog2)}</td><td>{fmtP(c.pValue)}</td><td>{effLabel(c.target)}</td>
+                    <td>{fmt(c.meanLog2)} ± {fmt(c.sdLog2)}</td>
+                    <td>{Number.isFinite(c.ciLo) ? `${fmt(2 ** c.ciLo)}–${fmt(2 ** c.ciHi)}` : "–"}</td>
+                    <td>{fmtP(c.pValue)}</td><td>{fmtP(c.normalityP)}</td><td>{effLabel(c.target)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <p className="hint">n counts samples (biological replicates), not wells. p-values are not corrected for multiple testing
-              and need n ≥ 2 in both groups.</p>
+            <p className="hint">n counts samples (biological replicates), not wells. t-test p-values are not corrected for multiple
+              testing and need n ≥ 2 in both groups; Shapiro-Wilk needs n ≥ 3.</p>
           </div>
+
+          {res.anova.length > 0 && (
+            <div className="card">
+              <h2>ANOVA and Tukey's HSD</h2>
+              <table>
+                <thead><tr><th>Target</th><th>Comparison</th><th>df</th><th>F</th><th>p ANOVA</th>
+                  <th title="Benjamini-Hochberg across targets">p BH</th><th>Ratio</th><th>95 % CI (ratio)</th><th>p Tukey</th><th>Significant</th></tr></thead>
+                <tbody>
+                  {res.anova.flatMap((a) => {
+                    const sigA = res.anova.length > 1 ? a.pBH < 0.05 : a.pValue < 0.05;
+                    return [
+                      <tr key={a.target} className="anova-row">
+                        <td><b>{a.target}</b></td><td>all {a.k} conditions</td><td>{a.df1}, {a.df2}</td><td>{fmt(a.F)}</td>
+                        <td>{fmtP(a.pValue)}</td><td>{res.anova.length > 1 ? fmtP(a.pBH) : "–"}</td><td></td><td></td><td></td>
+                        <td>{Number.isNaN(a.pValue) ? "–" : sigA ? "Yes" : "No"}</td>
+                      </tr>,
+                      ...a.tukey.map((t) => (
+                        <tr key={a.target + t.a + t.b} className="sub">
+                          <td></td><td>{t.a} vs {t.b}</td><td></td><td></td><td></td><td></td>
+                          <td>{fmt(2 ** t.diffLog2)}</td><td>{fmt(2 ** t.lo)}–{fmt(2 ** t.hi)}</td><td>{fmtP(t.p)}</td>
+                          <td>{t.p < 0.05 ? "Yes" : "No"}</td>
+                        </tr>
+                      )),
+                    ];
+                  })}
+                </tbody>
+              </table>
+              <p className="hint">One-way ANOVA on log2 normalised expression per target. p BH corrects the ANOVA p-values for testing
+                several targets (Benjamini-Hochberg); Tukey's HSD p-values are corrected for all pairs of conditions.</p>
+            </div>
+          )}
         </>
+      )}
+
+      {res && targets.length >= 2 && (
+        <RefGeneSelector key={study ? "study" : cur.name} records={records} targets={targets} refs={refsUsed} setRefs={setRefs}
+          efficiencies={efficiencies} exclude={exclude} />
       )}
 
       {res && (
@@ -164,13 +357,13 @@ export function Expression({ runName, an, layout, exclude }: Props) {
               <tbody>
                 {res.replicates.map((r) => (
                   <tr key={r.sample + r.target} className={r.sd > 0.5 ? "hi" : ""}>
-                    <td>{r.sample}</td><td>{r.target}{refs.includes(r.target) ? " (ref)" : ""}</td><td>{fmt(r.meanCq)}</td>
+                    <td>{r.sample}</td><td>{r.target}{refsUsed.includes(r.target) ? " (ref)" : ""}</td><td>{fmt(r.meanCq)}</td>
                     <td>{fmt(r.sd)}</td><td title={r.wells.join(" ")}>{r.n}{r.nNoCq ? ` (+${r.nNoCq} no Cq)` : ""}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <p className="hint">Rows with SD above 0.5 cycles are highlighted.</p>
+            <p className="hint">Rows with SD above 0.5 cycles are highlighted.{study ? " In a study, Cq values are after inter-run calibration." : ""}</p>
           </div>
         </div>
       )}
@@ -178,89 +371,31 @@ export function Expression({ runName, an, layout, exclude }: Props) {
   );
 }
 
-function FoldChart({ res, control }: { res: ExpressionResult; control: string }) {
-  const conds = [...new Set(res.conditions.map((c) => c.condition))];
-  const targets = res.targets.filter((t) => res.conditions.some((c) => c.target === t));
-  const vals = res.conditions.flatMap((c) => [c.meanLog2 + (c.sdLog2 || 0), c.meanLog2 - (c.sdLog2 || 0)])
-    .concat(res.samples.map((s) => s.log2Nrq)).filter(Number.isFinite);
-  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
-  const pad = (hi - lo || 1) * 0.1; lo -= pad; hi += pad;
-  const W = Math.max(360, targets.length * (conds.length * 34 + 40) + 70), H = 260, L = 50, B = 46, T = 10;
-  const y = (v: number) => T + ((hi - v) / (hi - lo)) * (H - T - B);
-  const groupW = (W - L - 10) / targets.length, barW = Math.min(30, (groupW - 20) / conds.length);
-  const ticks = niceTicks(lo, hi);
-
+function SchemeSelect({ scheme, setScheme }: { scheme: Scheme; setScheme: (s: Scheme) => void }) {
   return (
-    <div className="chart-scroll">
-      <svg width={W} height={H} role="img" aria-label="log2 fold change by target and condition" className="foldchart">
-        {ticks.map((t) => (
-          <g key={t}>
-            <line x1={L} x2={W - 10} y1={y(t)} y2={y(t)} className="gridline" />
-            <text x={L - 6} y={y(t) + 4} textAnchor="end" className="axis">{t}</text>
-          </g>
-        ))}
-        <line x1={L} x2={W - 10} y1={y(0)} y2={y(0)} className="zero" />
-        <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" className="axis">log2 fold change</text>
-        {targets.map((t, ti) => {
-          const gx = L + ti * groupW + (groupW - barW * conds.length) / 2;
-          return (
-            <g key={t}>
-              {conds.map((c, ci) => {
-                const row = res.conditions.find((r) => r.target === t && r.condition === c);
-                if (!row) return null;
-                const x = gx + ci * barW, color = SERIES[ci % SERIES.length];
-                const pts = res.samples.filter((s) => s.target === t && s.condition === c && Number.isFinite(s.log2Nrq));
-                return (
-                  <g key={c}>
-                    <title>{`${t} · ${c}: fold ${row.fold.toFixed(2)} (n = ${row.n})`}</title>
-                    <rect x={x + 3} width={barW - 6} y={Math.min(y(0), y(row.meanLog2))} height={Math.abs(y(row.meanLog2) - y(0))}
-                      fill={color} opacity={c === control ? 0.35 : 0.75} />
-                    {Number.isFinite(row.sdLog2) && (
-                      <g className="err">
-                        <line x1={x + barW / 2} x2={x + barW / 2} y1={y(row.meanLog2 - row.sdLog2)} y2={y(row.meanLog2 + row.sdLog2)} />
-                        <line x1={x + barW / 2 - 5} x2={x + barW / 2 + 5} y1={y(row.meanLog2 + row.sdLog2)} y2={y(row.meanLog2 + row.sdLog2)} />
-                        <line x1={x + barW / 2 - 5} x2={x + barW / 2 + 5} y1={y(row.meanLog2 - row.sdLog2)} y2={y(row.meanLog2 - row.sdLog2)} />
-                      </g>
-                    )}
-                    {pts.map((p, k) => (
-                      <circle key={p.sample} cx={x + barW / 2 + (k - (pts.length - 1) / 2) * 3} cy={y(p.log2Nrq)} r={2.6} className="dot" />
-                    ))}
-                  </g>
-                );
-              })}
-              <text x={L + ti * groupW + groupW / 2} y={H - B + 16} textAnchor="middle" className="label">{t}</text>
-            </g>
-          );
-        })}
-        {conds.map((c, ci) => (
-          <g key={c} transform={`translate(${L + ci * 120} ${H - 12})`}>
-            <rect width={10} height={10} y={-9} fill={SERIES[ci % SERIES.length]} opacity={c === control ? 0.35 : 0.75} />
-            <text x={14} className="axis">{c}{c === control ? " (control)" : ""}</text>
-          </g>
-        ))}
-      </svg>
-    </div>
+    <label>Colours <select value={scheme} onChange={(e) => setScheme(e.target.value as Scheme)}>
+      <option value="red-green">Red / green</option><option value="red-blue">Red / blue</option></select></label>
   );
 }
 
-function niceTicks(lo: number, hi: number): number[] {
-  const raw = (hi - lo) / 6, mag = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw;
-  const out: number[] = [];
-  for (let t = Math.ceil(lo / step) * step; t <= hi + 1e-9; t += step) out.push(Number(t.toPrecision(6)));
-  return out;
-}
-
-function toCsv(run: string, res: ExpressionResult, refs: string[], control: string, mode: string, eff: (t: string) => string): string {
+function toCsv(run: string, res: ExpressionResult, refs: string[], control: string, mode: string,
+  eff: (t: string) => string, test: string, calibrators: string[]): string {
   const esc = (s: string | number) => { const v = String(s); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
   const n = (v: number, d = 4) => (Number.isFinite(v) ? v.toFixed(d) : "");
   const lines = [
-    `# qpcr-lab,${version}`, `# run,${esc(run)}`, `# references,${esc(refs.join("; "))}`, `# control,${esc(control)}`,
-    `# efficiency,${mode}`, "",
-    "level,target,condition,sample,n,fold_change,log2_fc,sd_or_se_log2,p_welch,efficiency,note",
-    ...res.conditions.map((c) => ["condition", c.target, c.condition, "", c.n, n(c.fold), n(c.meanLog2), n(c.sdLog2), n(c.pValue, 6), eff(c.target), ""].map(esc).join(",")),
-    ...res.samples.map((s) => ["sample", s.target, s.condition, s.sample, "", n(s.fold), n(s.log2Nrq), n(s.seLog2), "", eff(s.target), s.note].map(esc).join(",")),
-    ...res.replicates.map((r) => ["replicates", r.target, r.condition, r.sample, r.n, "", "", n(r.sd), "", "", `mean Cq ${n(r.meanCq, 3)}; wells ${r.wells.join(" ")}`].map(esc).join(",")),
+    `# qpcr-lab,${version}`, `# data,${esc(run)}`, `# references,${esc(refs.join("; "))}`, `# control,${esc(control)}`,
+    `# efficiency,${mode}`, `# t_test,${test}`, ...(calibrators.length ? [`# inter_run_calibrators,${esc(calibrators.join("; "))}`] : []), "",
+    "level,target,condition,sample,n,fold_change,log2_fc,sd_or_se_log2,ci_low_log2,ci_high_log2,p_ttest,normality_p,efficiency,note",
+    ...res.conditions.map((c) => ["condition", c.target, c.condition, "", c.n, n(c.fold), n(c.meanLog2), n(c.sdLog2), n(c.ciLo), n(c.ciHi),
+      n(c.pValue, 6), n(c.normalityP, 6), eff(c.target), ""].map(esc).join(",")),
+    ...res.samples.map((s) => ["sample", s.target, s.condition, s.sample, "", n(s.fold), n(s.log2Nrq), n(s.seLog2), "", "", "", "", eff(s.target), s.note].map(esc).join(",")),
+    ...res.replicates.map((r) => ["replicates", r.target, r.condition, r.sample, r.n, "", "", n(r.sd), "", "", "", "", "", `mean Cq ${n(r.meanCq, 3)}; wells ${r.wells.join(" ")}`].map(esc).join(",")),
+    "",
+    "anova_target,comparison,df1,df2,F,p_anova,p_bh,ratio,ratio_ci_low,ratio_ci_high,p_tukey",
+    ...res.anova.flatMap((a) => [
+      [a.target, "all", a.df1, a.df2, n(a.F), n(a.pValue, 6), n(a.pBH, 6), "", "", "", ""].map(esc).join(","),
+      ...a.tukey.map((t) => [a.target, `${t.a} vs ${t.b}`, "", "", "", "", "", n(2 ** t.diffLog2), n(2 ** t.lo), n(2 ** t.hi), n(t.p, 6)].map(esc).join(",")),
+    ]),
   ];
   return lines.join("\n") + "\n";
 }

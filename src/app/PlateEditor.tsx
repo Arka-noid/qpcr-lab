@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   WELLS, WELL_TYPES, applyToWells, clearWells, compact, layoutFromCsv, layoutToCsv, pasteGrid, conditionOf,
-  type Analysis, type Layout, type WellType,
+  matchAssays, referenceGeneSuggestions,
+  type Analysis, type Assay, type Layout, type WellType,
 } from "../core";
 import { PlateMap } from "./PlateMap";
 import { targetColors } from "./colors";
-import { downloadText } from "./storage";
+import { downloadText, savedVocabulary } from "./storage";
+import { AssayLibraryDialog } from "./AssayLibraryDialog";
+import { StructureCard } from "./StructureCard";
 
 interface Props {
   runName: string;
@@ -13,9 +16,13 @@ interface Props {
   layout: Layout;
   setLayout: (l: Layout) => void;
   otherRuns: { name: string; layout: Layout }[];
+  assays: Assay[];
+  setAssays: (a: Assay[]) => void;
 }
 
-export function PlateEditor({ runName, an, layout, setLayout, otherRuns }: Props) {
+export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays, setAssays }: Props) {
+  const [libOpen, setLibOpen] = useState(false);
+  const vocab = useMemo(savedVocabulary, []);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [hover, setHover] = useState<number | null>(null);
   const [f, setF] = useState({ sample: "", target: "", condition: "", type: "" as WellType });
@@ -76,6 +83,21 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns }: Props
   const uniq = (k: "sample" | "target" | "condition") =>
     [...new Set(Object.values(layout).map((d) => (k === "condition" ? conditionOf(d) : d[k])).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  // suggestions: this plate's names first, then names saved with other runs, the assay library and common reference genes
+  const suggestions = (k: "sample" | "target" | "condition") => {
+    const extra = k === "target" ? [...vocab.target, ...assays.map((a) => a.name), ...referenceGeneSuggestions()] : vocab[k];
+    return [...new Set([...uniq(k), ...extra.filter(Boolean)])];
+  };
+  const targetSuggestions = suggestions("target");
+
+  // melt peak of the selected amplified wells, and library assays that melt there
+  const selTm = useMemo(() => {
+    const tms = [...sel].map((i) => an.tm[i]).filter((v) => !Number.isNaN(v)).sort((a, b) => a - b);
+    if (!tms.length) return null;
+    const k = tms.length >> 1, med = tms.length % 2 ? tms[k] : (tms[k - 1] + tms[k]) / 2;
+    const mixed = tms[tms.length - 1] - tms[0] > 1;
+    return { med, lo: tms[0], hi: tms[tms.length - 1], n: tms.length, mixed, matches: mixed ? [] : matchAssays(med, assays) };
+  }, [sel, an, assays]);
 
   const checks = useMemo(() => {
     const ntcAmp = WELLS.filter((w, i) => ["NTC", "NRT", "Empty"].includes(layout[w]?.type ?? "") && !Number.isNaN(an.cq[i]));
@@ -126,6 +148,27 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns }: Props
               <input value={f.sample} list="dl-sample" onChange={(e) => setF({ ...f, sample: e.target.value })} /></label>
             <label>Target / gene
               <input value={f.target} list="dl-target" onChange={(e) => setF({ ...f, target: e.target.value })} /></label>
+            {selTm && (
+              <div className="tm-hint">
+                {selTm.mixed
+                  ? <span className="warn-text">Mixed melt peaks {selTm.lo.toFixed(1)}–{selTm.hi.toFixed(1)} °C in the selection</span>
+                  : <span>Selection melts at <b>{selTm.med.toFixed(1)} °C</b> ({selTm.n} amplified well{selTm.n === 1 ? "" : "s"})</span>}
+                {selTm.matches.length > 0 && (
+                  <span className="matches">
+                    {selTm.matches.length === 1 ? "matches" : "could be"}{" "}
+                    {selTm.matches.map((m) => (
+                      <button key={m.assay.name} type="button" className="suggest" onClick={() => setF({ ...f, target: m.assay.name })}
+                        title={`Library Tm ${m.assay.tm} °C; click to use this name`}>
+                        {m.assay.name} <span className="muted">{m.delta >= 0 ? "+" : "−"}{Math.abs(m.delta).toFixed(1)}</span>
+                      </button>
+                    ))}
+                  </span>
+                )}
+                {!selTm.mixed && !selTm.matches.length && (assays.length
+                  ? <span className="muted"> · no library assay within 1 °C</span>
+                  : <span className="muted"> · add assays to the <button type="button" className="linklike" onClick={() => setLibOpen(true)}>library</button> to get name suggestions</span>)}
+              </div>
+            )}
             <label>Condition <span className="muted">(groups biological replicates)</span>
               <input value={f.condition} list="dl-condition" onChange={(e) => setF({ ...f, condition: e.target.value })} /></label>
             <div className="row2">
@@ -156,10 +199,13 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns }: Props
                 <option value="sample">Sample</option><option value="target">Target</option><option value="condition">Condition</option>
               </select>.</p>
           </form>
-          <datalist id="dl-sample">{uniq("sample").map((v) => <option key={v} value={v} />)}</datalist>
-          <datalist id="dl-target">{uniq("target").map((v) => <option key={v} value={v} />)}</datalist>
-          <datalist id="dl-condition">{uniq("condition").map((v) => <option key={v} value={v} />)}</datalist>
+          <datalist id="dl-sample">{suggestions("sample").map((v) => <option key={v} value={v} />)}</datalist>
+          <datalist id="dl-target">{targetSuggestions.map((v) => <option key={v} value={v} />)}</datalist>
+          <datalist id="dl-condition">{suggestions("condition").map((v) => <option key={v} value={v} />)}</datalist>
         </div>
+
+        <StructureCard an={an} layout={layout} assays={assays} onApply={change} onSelectWells={selectWells}
+          onOpenLibrary={() => setLibOpen(true)} />
 
         <div className="card">
           <h2>Layout file</h2>
@@ -199,7 +245,12 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns }: Props
         </div>
 
         <div className="card">
-          <h2>Targets</h2>
+          <div className="card-head">
+            <h2>Targets</h2>
+            <button type="button" onClick={() => setLibOpen(true)} title="Expected Tm, efficiency and reference genes per primer pair">
+              Assay library… {assays.length > 0 && <span className="muted">({assays.length})</span>}
+            </button>
+          </div>
           <Legend items={uniq("target")} count={(v) => WELLS.filter((w) => layout[w]?.target === v)} color={(v) => colors.get(v)} onPick={selectWells} />
           <h2 className="mt">Conditions</h2>
           <Legend items={uniq("condition")} count={(v) => WELLS.filter((w) => layout[w] && conditionOf(layout[w]) === v)} onPick={selectWells} />
@@ -214,6 +265,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns }: Props
           ))}
         </div>
       </aside>
+      <AssayLibraryDialog open={libOpen} onClose={() => setLibOpen(false)} assays={assays} setAssays={setAssays} an={an} layout={layout} />
     </div>
   );
 }

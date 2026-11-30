@@ -37,16 +37,29 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 - `src/core/` — no UI; everything tested.
   - `zpcr.ts` file reader; `analysis.ts` pipeline; `layout.ts` plate layouts + CSV
     import/export (own format, old Python editor format, Maestro-style exports);
-    `expression.ts` relative quantification + Welch t-test; `qc.ts` replicate statistics and
-    QC rules (TypeScript only, like expression); `numeric.ts` NumPy/pandas-exact helpers
+    `expression.ts` relative quantification on well records (one plate or pooled), t-tests,
+    ANOVA + Tukey + Shapiro-Wilk per target; `stats.ts` distributions and tests (Student,
+    BH, ptukey/Tukey HSD, Shapiro-Wilk AS R94, t CIs; checked against SciPy); `study.ts`
+    multi-plate pooling + inter-run calibration; `refgenes.ts` geNorm M / CV / pairwise V;
+    `cluster.ts` hierarchical clustering + box-plot stats; `qc.ts` replicate statistics and
+    QC rules (TypeScript only, like expression); `suggest.ts` naming helpers (plate-structure
+    detection from melt peaks, assay library matching/learning/CSV, reference-gene list;
+    TypeScript only); `numeric.ts` NumPy/pandas-exact helpers
     (gradient, rolling mean, polyfit, half-even rounding).
 - `src/app/` — React UI: `App.tsx` (runs, tabs, Results view), `RunPicker.tsx` (run
   dropdown, close runs), `settings.ts` (per-run correction settings; all analysis goes
   through `analyseRun`), `CorrectionsDialog.tsx`, `QcView.tsx` (QC tab, rules dialog, well
-  exclusion), `PlateEditor.tsx`, `Expression.tsx`, `CurveChart.tsx` (canvas, no chart
+  exclusion), `PlateEditor.tsx` (name suggestions, Tm hint), `StructureCard.tsx` ("suggest
+  layout from the data"), `AssayLibraryDialog.tsx`, `Expression.tsx` (single run or gene study,
+  charts, ANOVA), `ExprCharts.tsx` (bar, box, volcano, clustergram), `RefGeneSelector.tsx`,
+  `chartExport.ts` (SVG / PNG at any scale, in the browser), `CurveChart.tsx` (canvas, no chart
   library; hover, click-select, box zoom, draggable threshold), `PlateMap.tsx`, `storage.ts`
-  (layouts and excluded wells in localStorage only, all access try/catch).
+  (layouts, excluded wells and the assay library in localStorage only, all access try/catch;
+  "forget them" clears all three).
 - `reference/` — Python reference implementation and JSON exporter.
+- `docs/maestro-reference.md` — what CFX Maestro's user guide says about its calculations,
+  options and exports (paraphrased, with page numbers). Read it before matching a Maestro
+  feature; it also lists what the guide leaves unspecified.
 
 ## File format facts (worked out from real files; keep in sync with zpcr.ts header)
 
@@ -80,11 +93,26 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   outlier = one well > 0.5 cycle from the median of the others (groups of ≥ 3 only; pairs
   are never guessed), Tm off target > 1 °C, target mean efficiency outside 1.75–2.15
   (wide because of the estimator's low bias). Excluded wells leave QC and expression.
+- **Naming helpers** (`suggest.ts`): structure detection picks the orientation (column vs
+  row blocks) whose lines have the most uniform Tm, groups adjacent lines within 1 °C, and
+  splits runs that are a multiple of the typical block width (neighbouring targets that melt
+  alike). Only amplified wells are named. The **assay library** (name, expected Tm,
+  efficiency, reference flag; per browser, CSV import/export) suggests names for selections
+  and blocks (within 1 °C; block names assigned one-to-one, closest first), adds the QC rule
+  `tm-expected` (target median Tm vs library, `tmTolerance`), and gives Gene expression its
+  default reference genes and an efficiency mode "From assay library" (missing → 2.0).
 - Well factors change Cq by ~0.001 cycles (replicates sit in neighbouring wells); they
   matter for absolute RFU.
 - Expression: wells typed Unknown/blank only; control Cq = mean over control-condition
-  samples; log2 NRQ = log2 RQ_target − mean(log2 RQ_refs); Welch t-test on log2 values,
-  no multiple-testing correction.
+  samples; log2 NRQ = log2 RQ_target − mean(log2 RQ_refs). t-test on log2 values: Welch by
+  default, Student (pooled variance) as Maestro uses; not corrected. ANOVA per target with
+  Benjamini-Hochberg across targets and Tukey HSD between conditions (Maestro's ANOVA tab).
+- **Gene study**: calibrators = samples (same name + condition) with a Cq on every plate,
+  detected automatically as in Maestro; per target and plate, Cq shifts so the calibrators'
+  mean sits at their mean over plates. Targets without a shared calibrator are pooled
+  uncorrected, with a warning.
+- **Reference gene rating**: Maestro's Ideal/Acceptable/Unstable has no published cut-offs;
+  we use M < 0.5 & CV < 0.25 (ideal), M < 1 & CV < 0.5 (acceptable) from Hellemans 2007.
 
 ## Open work, roughly in priority order
 
@@ -93,10 +121,14 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 2. Validate against Maestro: needs Maestro exports (Cq results, amplification RFU)
    from the `.pcrd` files; compare per well (Cq difference, curve scale = well factors?).
    Also build/verify the Maestro layout import against a real export (current parser is
-   based on Maestro's usual column names, tested with a synthetic example only).
+   based on Maestro's usual column names, tested with a synthetic example only). The
+   guide's Results export columns are listed in docs/maestro-reference.md.
 3. Better efficiency estimator (model-based, e.g. logistic/5PL fit over the whole curve),
    validated on synthetic curves and a dilution series.
-4. Standard curves (efficiency from dilution series), multi-plate / inter-run calibration.
+4. Still missing from Maestro's feature list (see docs/maestro-reference.md): standard
+   curves (SQ, efficiency, R², and the R² QC rule), scatter plot and plate heat map in Gene
+   expression, scaling to highest/lowest/average without a control, Regression Cq mode,
+   drift correction, RDML export, reports.
 5. Wider instrument support (96-well, multi-dye) — only with real example files.
 6. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
 

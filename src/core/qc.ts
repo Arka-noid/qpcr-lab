@@ -10,6 +10,8 @@
 //                    Cq SD exceeds maxReplicateSd                           warn
 //   outlier          in such a group of >= 3, the one well whose Cq lies
 //                    more than outlierCq from the median of the others      warn (suggested exclusion)
+//   tm-expected      target's median Tm more than tmTolerance C from the
+//                    Tm its assay-library entry expects                   warn
 //   tm-off           Tm more than tmTolerance C from the median Tm of the
 //                    target's other wells (other product, primer dimer)    warn
 //   efficiency       target (or, without a layout, melt-peak group) whose
@@ -43,7 +45,7 @@ export const DEFAULT_QC: QcSettings = {
   effMax: 2.15,
 };
 
-export type QcRule = "ntc-amplified" | "no-amplification" | "late-cq" | "replicate-sd" | "outlier" | "tm-off" | "efficiency";
+export type QcRule = "ntc-amplified" | "no-amplification" | "late-cq" | "replicate-sd" | "outlier" | "tm-off" | "tm-expected" | "efficiency";
 
 export const QC_RULE_LABELS: Record<QcRule, string> = {
   "ntc-amplified": "Negative control amplified",
@@ -52,6 +54,7 @@ export const QC_RULE_LABELS: Record<QcRule, string> = {
   "replicate-sd": "Replicate SD too high",
   "outlier": "Replicate outlier",
   "tm-off": "Melt peak off target",
+  "tm-expected": "Tm differs from library",
   "efficiency": "Efficiency out of range",
 };
 
@@ -101,7 +104,11 @@ export interface QcReport {
 const NEGATIVE = new Set<WellType>(["NTC", "NRT"]);
 const TEMPLATE = new Set<WellType>(["", "Unknown", "Standard", "Positive control"]);
 
-export function qcReport(an: Analysis, layout: Layout, settings: Partial<QcSettings> = {}, exclude: Set<string> = new Set()): QcReport {
+/** `expectedTm`: target name -> expected melt peak (C), e.g. from the assay library. */
+export function qcReport(
+  an: Analysis, layout: Layout, settings: Partial<QcSettings> = {}, exclude: Set<string> = new Set(),
+  expectedTm: Record<string, number> = {},
+): QcReport {
   const s = { ...DEFAULT_QC, ...settings };
   const flags: QcFlag[] = [];
   const add = (f: QcFlag) => flags.push(f);
@@ -156,6 +163,10 @@ export function qcReport(an: Analysis, layout: Layout, settings: Partial<QcSetti
     if (!Number.isNaN(meanEff) && (meanEff < s.effMin || meanEff > s.effMax))
       add({ rule: "efficiency", severity: "warn", wells: amplified, target: t, sample: "",
         message: `${t}: mean efficiency ${fmt(meanEff)} outside ${s.effMin}–${s.effMax} (${effs.length} wells)` });
+    const want = named ? expectedTm[t] : undefined;
+    if (want !== undefined && tms.length && Math.abs(median(tms) - want) > s.tmTolerance)
+      add({ rule: "tm-expected", severity: "warn", wells: amplified, target: t, sample: "",
+        message: `${t}: melts at ${fmt(median(tms), 1)} °C; the assay library expects ${fmt(want, 1)} °C` });
     // Tm of each amplified well (negatives included: a primer dimer shows here) vs the others of its target
     if (named) {
       for (const w of ws) {

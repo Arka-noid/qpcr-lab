@@ -4,3 +4,8 @@ export * from "./plate";
 export * from "./layout";
 export * from "./expression";
 export * from "./qc";
+export * from "./suggest";
+export * from "./study";
+export * from "./refgenes";
+export * from "./cluster";
+export * from "./stats";

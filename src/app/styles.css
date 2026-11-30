@@ -196,3 +196,70 @@ td.wells { display: flex; flex-wrap: wrap; gap: 3px; }
 .dialog .rules { display: flex; flex-direction: column; gap: 6px; }
 .dialog .rule { display: grid; grid-template-columns: 1fr 80px 48px; gap: 8px; align-items: center; font-size: 13px; }
 .dialog .rule .num { width: 80px; }
+
+/* ---- naming helpers: Tm hint, structure card, assay library ---- */
+.tm-hint { font-size: 12px; margin: -4px 0 8px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--muted); }
+.tm-hint b { color: var(--ink); }
+.tm-hint .matches, .structure .alts { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+button.suggest { font-size: 12px; padding: 1px 7px; border-radius: 99px; border-color: var(--accent); color: var(--accent); }
+button.suggest:hover { background: var(--accent); color: #fff; }
+button.suggest:hover .muted { color: #fff; }
+.side .card-head h2 { margin-bottom: 0; }
+.structure .summary { color: var(--ink); }
+.structure .blocks { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.structure .block { display: grid; grid-template-columns: 76px 52px minmax(0, 1fr); gap: 2px 6px; align-items: center; font-size: 12px; }
+.structure .block .lines { text-align: left; font-size: 12px; }
+.structure .block .tm { font-variant-numeric: tabular-nums; }
+.structure .block input { margin: 0; padding: 3px 6px; }
+.structure .block input.dup { border-color: var(--warn); }
+.structure .alts { grid-column: 3; font-size: 12px; color: var(--muted); }
+.structure .samples textarea { width: 100%; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; margin-top: 2px; resize: vertical; }
+.structure .opt { display: flex; align-items: center; gap: 6px; color: var(--ink); }
+.structure .opt input { width: auto; margin: 0; }
+.dialog.wide-dialog { width: min(680px, calc(100vw - 32px)); }
+.lib-scroll { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.lib-scroll > .hint { margin: 10px; }
+table.lib th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+table.lib td { padding: 2px 6px; }
+table.lib td.center { text-align: center; }
+table.lib .cell { width: 100%; font: inherit; color: var(--ink); background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 3px 5px; }
+table.lib .cell:hover { border-color: var(--line); }
+table.lib .cell:focus { border-color: var(--accent); outline: none; background: var(--panel); }
+table.lib .cell.bad { border-color: var(--warn); }
+table.lib .num-cell { max-width: 90px; font-variant-numeric: tabular-nums; }
+.dialog .btns button:disabled { opacity: .45; cursor: default; }
+.wide-dialog .dialog-head .small { white-space: normal; overflow: visible; }
+
+/* ---- gene expression: study, charts, stats ---- */
+.source { display: flex; flex-direction: column; gap: 8px; }
+.source-modes { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.source .opt { display: flex; align-items: center; gap: 6px; }
+.study { display: flex; flex-direction: column; gap: 6px; }
+.small-table { font-size: 12px; margin-top: 6px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: none; border-radius: 0; padding: 4px 12px; font-size: 13px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.active { background: var(--accent); color: #fff; }
+.chart-tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 4px 0 8px; font-size: 13px; }
+.chart-tools select, .chart-tools input { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: 2px 5px; }
+.chart-tools .num-s { width: 64px; }
+.chart-export { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+.chart-export button { padding: 2px 9px; font-size: 12px; }
+.foldchart .whisker, .foldchart .median { stroke: var(--ink); stroke-width: 1.2; }
+.foldchart .median { stroke-width: 2; }
+.foldchart .box { stroke: var(--ink); stroke-width: .8; }
+.foldchart .outlier { fill: none; stroke: var(--ink); stroke-width: 1.2; }
+.foldchart .threshold { stroke: var(--muted); stroke-dasharray: 5 4; }
+.foldchart .vpt { fill: var(--muted); fill-opacity: .55; }
+.foldchart .vpt.sig { fill-opacity: .9; }
+.foldchart .small-label { font-size: 11px; }
+.foldchart .dendro { fill: none; stroke: var(--ink); stroke-width: 1; }
+tr.anova-row td { border-top: 2px solid var(--line); }
+tr.sub td { color: var(--muted); font-size: 12px; }
+tr.sub td:nth-child(2) { color: var(--ink); padding-left: 18px; }
+.verdict { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; color: #fff; }
+.verdict.ideal { background: #32a46a; }
+.verdict.acceptable { background: #f79009; }
+.verdict.unstable { background: #d92d20; }

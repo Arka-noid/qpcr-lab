@@ -1,9 +1,10 @@
-// Plate layouts and excluded wells are remembered in this browser only (localStorage), keyed by
-// run name, so reopening a run brings its names back. Nothing leaves the
+// Plate layouts and excluded wells (keyed by run name) and the assay library
+// are remembered in this browser only (localStorage), so reopening a run brings
+// its names back. Nothing leaves the
 // computer. Storage can be unavailable (private windows, blocked site data):
 // every access is wrapped and the app works without it.
 
-import type { Layout } from "../core";
+import { conditionOf, type Assay, type Layout } from "../core";
 
 const KEY = (run: string) => `qpcr-lab:layout:${run}`;
 const EXCL = (run: string) => `qpcr-lab:excluded:${run}`;
@@ -44,16 +45,67 @@ export function saveLayout(run: string, layout: Layout): void {
   }
 }
 
-/** Forgets saved layouts and well exclusions; returns how many runs had something saved. */
-export function forgetAllLayouts(): number {
+/**
+ * Forgets saved layouts, well exclusions and the assay library.
+ * Returns how many runs had something saved and whether a library was removed.
+ */
+export function forgetAllLayouts(): { runs: number; library: boolean } {
   try {
     const keys = Object.keys(localStorage).filter((k) => k.startsWith("qpcr-lab:layout:") || k.startsWith("qpcr-lab:excluded:"));
     const runs = new Set(keys.map((k) => k.slice(k.indexOf(":", 9) + 1)));
     keys.forEach((k) => localStorage.removeItem(k));
-    return runs.size;
+    const library = localStorage.getItem("qpcr-lab:assays") !== null;
+    localStorage.removeItem("qpcr-lab:assays");
+    return { runs: runs.size, library };
   } catch {
-    return 0;
+    return { runs: 0, library: false };
   }
+}
+
+// ---- assay library (one per browser; export/import as CSV to share)
+
+const LIB = "qpcr-lab:assays";
+
+export function loadAssays(): Assay[] {
+  try {
+    const s = localStorage.getItem(LIB);
+    return s ? (JSON.parse(s) as Assay[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAssays(assays: Assay[]): void {
+  try {
+    if (assays.length) localStorage.setItem(LIB, JSON.stringify(assays));
+    else localStorage.removeItem(LIB);
+  } catch {
+    /* storage unavailable: library lives for this session only */
+  }
+}
+
+// ---- names used before: every layout saved in this browser
+
+export interface Vocabulary { sample: string[]; target: string[]; condition: string[] }
+
+/** Sample, target and condition names from all layouts saved in this browser. */
+export function savedVocabulary(): Vocabulary {
+  const out = { sample: new Set<string>(), target: new Set<string>(), condition: new Set<string>() };
+  try {
+    for (const k of Object.keys(localStorage)) {
+      if (!k.startsWith("qpcr-lab:layout:")) continue;
+      const l = JSON.parse(localStorage.getItem(k) ?? "{}") as Layout;
+      for (const d of Object.values(l)) {
+        if (d.sample) out.sample.add(d.sample);
+        if (d.target) out.target.add(d.target);
+        if (d.condition || d.sample) out.condition.add(conditionOf(d));
+      }
+    }
+  } catch {
+    /* storage unavailable or a damaged entry: suggest what we have */
+  }
+  const sort = (x: Set<string>) => [...x].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return { sample: sort(out.sample), target: sort(out.target), condition: sort(out.condition) };
 }
 
 export function downloadText(name: string, text: string, type = "text/csv"): void {

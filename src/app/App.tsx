@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { DEFAULT_QC, qcReport, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
+import { DEFAULT_QC, qcReport, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
 import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
@@ -10,7 +10,7 @@ import { analyseRun, baselineText, DEFAULT_SETTINGS, type Analysed, type Correct
 import { QcView } from "./QcView";
 import { cqColor } from "./colors";
 import { downloadCsv, summaryRows } from "./exportCsv";
-import { forgetAllLayouts, loadExcluded, loadLayout, saveExcluded, saveLayout } from "./storage";
+import { forgetAllLayouts, loadAssays, loadExcluded, loadLayout, saveAssays, saveExcluded, saveLayout } from "./storage";
 
 interface Loaded extends Analysed {
   run: Run;          // as read from the file
@@ -27,6 +27,10 @@ export function App() {
   const [errors, setErrors] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [qc, setQc] = useState<QcSettings>(DEFAULT_QC);
+  const [assays, setAssaysState] = useState<Assay[]>(loadAssays);
+  const setAssays = (a: Assay[]) => { setAssaysState(a); saveAssays(a); };
+  const expectedTm = useMemo(
+    () => Object.fromEntries(assays.filter((a) => a.tm !== null).map((a) => [a.name, a.tm as number])), [assays]);
 
   const addFiles = useCallback(async (files: FileList | File[]) => {
     const errs: string[] = [];
@@ -75,7 +79,7 @@ export function App() {
   const closeAll = () => { setErrors([]); setRuns([]); setActive(0); };
 
   const cur = runs[active];
-  const report = useMemo(() => (cur ? qcReport(cur.an, cur.layout, qc, cur.exclude) : null), [cur, qc]);
+  const report = useMemo(() => (cur ? qcReport(cur.an, cur.layout, qc, cur.exclude, expectedTm) : null), [cur, qc, expectedTm]);
 
   return (
     <div
@@ -112,8 +116,12 @@ export function App() {
           </p>
           <p className="muted small">
             Maestro .pcrd files are encrypted and cannot be opened. Not affiliated with or endorsed by Bio-Rad.
-            For research use only. Plate layouts you enter are remembered in this browser only{" "}
-            (<button className="linklike" onClick={() => alert(`Forgot saved layouts and excluded wells for ${forgetAllLayouts()} run(s).`)}>forget them</button>).
+            For research use only. Plate layouts, excluded wells and the assay library are remembered in this browser only{" "}
+            (<button className="linklike" onClick={() => {
+              const f = forgetAllLayouts();
+              setAssaysState([]);
+              alert(`Forgot saved layouts and excluded wells for ${f.runs} run(s)` + (f.library ? " and the assay library." : "."));
+            }}>forget them</button>).
           </p>
         </div>
       ) : (
@@ -135,13 +143,15 @@ export function App() {
           )}
           {tab === "layout" && (
             <PlateEditor key={cur.run.name} runName={cur.run.name} an={cur.an} layout={cur.layout} setLayout={setLayout(active)}
+              assays={assays} setAssays={setAssays}
               otherRuns={runs.filter((_, i) => i !== active && Object.keys(runs[i].layout).length).map((r) => ({ name: r.run.name, layout: r.layout }))} />
           )}
           {tab === "qc" && (
             <QcView key={cur.run.name} an={cur.an} layout={cur.layout} report={report!} exclude={cur.exclude}
               setExclude={setExclude(active)} qc={qc} setQc={setQc} />
           )}
-          {tab === "expression" && <Expression key={cur.run.name} runName={cur.run.name} an={cur.an} layout={cur.layout} exclude={cur.exclude} />}
+          {tab === "expression" && <Expression key={cur.run.name} active={active} assays={assays}
+            runs={runs.map((r) => ({ name: r.run.name, an: r.an, layout: r.layout, exclude: r.exclude }))} />}
         </main>
       )}
     </div>
