@@ -20,6 +20,28 @@ def clean(values):
     return [None if (v is None or (isinstance(v, float) and math.isnan(v))) else float(v) for v in values]
 
 
+def VARIANTS(auto_threshold):
+    """Non-default analysis settings the app offers; parity is checked for each."""
+    return [
+        {"baseline": "fixed"},
+        {"baseline": "fixed", "first": 5, "last": 15},
+        {"baseline": "adaptive", "first": 2, "last": 12, "span": 6, "gap": 2},
+        {"threshold": round(auto_threshold * 1.5, 3)},
+        {"min_rise": 5.0},
+    ]
+
+
+def variant(run, **opts):
+    an = q.analyse(run, **opts)
+    return {
+        "options": opts,
+        "threshold": an.threshold,
+        "noise": clean(an.noise.reindex(q.WELLS)),
+        "cq": clean(an.cq.reindex(q.WELLS)),
+        "efficiency": clean(an.efficiency.reindex(q.WELLS)),
+    }
+
+
 def main(path: str, out_dir: str = "local-data") -> None:
     run = q.read_zpcr(path)
     an = q.analyse(run)
@@ -33,6 +55,7 @@ def main(path: str, out_dir: str = "local-data") -> None:
         "amplicon": [None if not isinstance(v, str) else v for v in an.amplicon.reindex(q.WELLS)],
         "noise": clean(an.noise.reindex(q.WELLS)),
         "bs_cycle20": clean(an.bs.loc[20].reindex(q.WELLS)),
+        "variants": [variant(run, **opts) for opts in VARIANTS(an.threshold)],
     }
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

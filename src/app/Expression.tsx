@@ -13,9 +13,10 @@ interface Props {
   runName: string;
   an: Analysis;
   layout: Layout;
+  exclude: Set<string>;  // wells excluded in the QC tab
 }
 
-export function Expression({ runName, an, layout }: Props) {
+export function Expression({ runName, an, layout, exclude }: Props) {
   const usable = Object.entries(layout).filter(([, d]) => d.target && d.sample && ["", "Unknown"].includes(d.type));
   const targets = [...new Set(usable.map(([, d]) => d.target))].sort(natural);
   const conditions = [...new Set(usable.map(([, d]) => conditionOf(d)))].sort(natural);
@@ -42,8 +43,8 @@ export function Expression({ runName, an, layout }: Props) {
 
   const res: ExpressionResult | null = useMemo(() => {
     if (!targets.length) return null;
-    return geneExpression(an.cq, layout, { references: refs, controlCondition: control, efficiencies });
-  }, [an, layout, refs, control, efficiencies]);
+    return geneExpression(an.cq, layout, { references: refs, controlCondition: control, efficiencies, excludeWells: exclude });
+  }, [an, layout, refs, control, efficiencies, exclude]);
 
   if (!targets.length) {
     return (

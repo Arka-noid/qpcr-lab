@@ -1,17 +1,23 @@
-import { WELLS, type Analysis, type Layout, type Run } from "../core";
+import { WELLS, type Analysis, type Layout, type QcReport, type Run } from "../core";
+import { baselineText, DEFAULT_SETTINGS, type CorrectionSettings } from "./settings";
 import { version } from "../../package.json";
 
 /** One row per well, with the app version and settings recorded for reproducibility. */
-export function summaryRows(run: Run, an: Analysis, layout: Layout = {}): string[][] {
+export function summaryRows(
+  run: Run, an: Analysis, layout: Layout = {}, settings: CorrectionSettings = DEFAULT_SETTINGS,
+  exclude: Set<string> = new Set(), qc: QcReport | null = null,
+): string[][] {
   const n = (v: number, d: number) => (Number.isNaN(v) ? "" : v.toFixed(d));
   const meta = [
     ["# qpcr-lab", version],
     ["# run", run.name],
     ["# protocol", run.protocol],
-    ["# corrections", run.wellFactors ? "well factors (flyover, channel " + run.channel + "); adaptive baseline" : "adaptive baseline"],
+    ["# corrections", (run.wellFactors ? "well factors (flyover, channel " + run.channel + "); " : "") + baselineText(settings.baseline)],
     ["# threshold_RFU", an.threshold.toFixed(3)],
+    ["# excluded_wells", [...exclude].join(" ")],
+    ["# threshold_mode", settings.threshold !== null ? "manual" : "auto (10 x median baseline noise)"],
   ];
-  const header = ["well", "row", "column", "sample", "target", "type", "condition", "well_factor", "Cq", "efficiency", "eff_r2", "Tm_C", "amplicon", "amplicon_efficiency", "endpoint_RFU"];
+  const header = ["well", "row", "column", "sample", "target", "type", "condition", "well_factor", "Cq", "efficiency", "eff_r2", "Tm_C", "amplicon", "amplicon_efficiency", "endpoint_RFU", "excluded", "qc_flags"];
   const rows = WELLS.map((w, i) => {
     const g = an.amplicon[i];
     return [
@@ -21,6 +27,8 @@ export function summaryRows(run: Run, an: Analysis, layout: Layout = {}): string
       n(an.cq[i], 3), n(an.efficiency[i], 4), n(an.effR2[i], 5), n(an.tm[i], 1),
       g ?? "", g ? an.ampliconEfficiency.get(g)!.toFixed(4) : "",
       an.bs[i][an.bs[i].length - 1].toFixed(0),
+      exclude.has(w) ? "yes" : "",
+      [...new Set((qc?.byWell.get(w) ?? []).map((f) => f.rule))].join(";"),
     ];
   });
   return [...meta, header, ...rows];

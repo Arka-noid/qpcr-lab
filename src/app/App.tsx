@@ -1,20 +1,24 @@
 import { useCallback, useMemo, useState } from "react";
-import { analyse, readZpcr, WELLS, type Analysis, type Layout, type Run } from "../core";
+import { DEFAULT_QC, qcReport, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
 import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
 import { Expression } from "./Expression";
+import { RunPicker } from "./RunPicker";
+import { CorrectionsDialog } from "./CorrectionsDialog";
+import { analyseRun, baselineText, DEFAULT_SETTINGS, type Analysed, type CorrectionSettings } from "./settings";
+import { QcView } from "./QcView";
 import { cqColor } from "./colors";
 import { downloadCsv, summaryRows } from "./exportCsv";
-import { forgetAllLayouts, loadLayout, saveLayout } from "./storage";
+import { forgetAllLayouts, loadExcluded, loadLayout, saveExcluded, saveLayout } from "./storage";
 
-interface Loaded {
-  run: Run;
-  an: Analysis;
+interface Loaded extends Analysed {
+  run: Run;          // as read from the file
   layout: Layout;
+  exclude: Set<string>;  // wells left out of QC statistics and gene expression
 }
 
-type Tab = "results" | "layout" | "expression";
+type Tab = "results" | "layout" | "qc" | "expression";
 
 export function App() {
   const [runs, setRuns] = useState<Loaded[]>([]);
@@ -22,6 +26,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("results");
   const [errors, setErrors] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [qc, setQc] = useState<QcSettings>(DEFAULT_QC);
 
   const addFiles = useCallback(async (files: FileList | File[]) => {
     const errs: string[] = [];
@@ -30,7 +35,7 @@ export function App() {
       try {
         // The file is read here, in your browser. Nothing is sent anywhere.
         const run = readZpcr(new Uint8Array(await f.arrayBuffer()), f.name);
-        loaded.push({ run, an: analyse(run), layout: loadLayout(run.name) });
+        loaded.push({ run, ...analyseRun(run, DEFAULT_SETTINGS), layout: loadLayout(run.name), exclude: loadExcluded(run.name) });
       } catch (e) {
         errs.push(e instanceof Error ? e.message : `${f.name}: could not be read`);
       }
@@ -51,7 +56,26 @@ export function App() {
     saveLayout(runs[i].run.name, layout);
   };
 
+  const setExclude = (i: number) => (exclude: Set<string>) => {
+    setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, exclude } : r)));
+    saveExcluded(runs[i].run.name, exclude);
+  };
+
+  const setSettings = (i: number, s: CorrectionSettings) =>
+    setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, ...analyseRun(r.run, s) } : r)));
+  const applySettingsToAll = (s: CorrectionSettings) =>
+    setRuns((prev) => prev.map((r) => ({ ...r, ...analyseRun(r.run, s) })));
+
+  const closeRun = (i: number) => {
+    setErrors([]);
+    setRuns((prev) => prev.filter((_, k) => k !== i));
+    // keep the same run selected if it is still open; otherwise the one that took its place
+    setActive((a) => Math.max(0, Math.min(a > i ? a - 1 : a, runs.length - 2)));
+  };
+  const closeAll = () => { setErrors([]); setRuns([]); setActive(0); };
+
   const cur = runs[active];
+  const report = useMemo(() => (cur ? qcReport(cur.an, cur.layout, qc, cur.exclude) : null), [cur, qc]);
 
   return (
     <div
@@ -62,8 +86,12 @@ export function App() {
     >
       <header>
         <h1>qPCR Lab</h1>
-        <label className="button primary">
-          Open run files
+        {cur && (
+          <RunPicker runs={runs.map((r) => ({ name: r.run.name, hasLayout: Object.keys(r.layout).length > 0 }))}
+            active={active} onSelect={setActive} onClose={closeRun} onCloseAll={closeAll} />
+        )}
+        <label className={"button" + (cur ? "" : " primary")}>
+          {cur ? "+ Add run files" : "Open run files"}
           <input type="file" accept=".zpcr" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
         </label>
         <span className="privacy" title="The page is built without network access, so it cannot send your data anywhere.">
@@ -85,79 +113,153 @@ export function App() {
           <p className="muted small">
             Maestro .pcrd files are encrypted and cannot be opened. Not affiliated with or endorsed by Bio-Rad.
             For research use only. Plate layouts you enter are remembered in this browser only{" "}
-            (<button className="linklike" onClick={() => alert(`Forgot ${forgetAllLayouts()} saved layout(s).`)}>forget them</button>).
+            (<button className="linklike" onClick={() => alert(`Forgot saved layouts and excluded wells for ${forgetAllLayouts()} run(s).`)}>forget them</button>).
           </p>
         </div>
       ) : (
         <main>
-          <nav className="runs">
-            {runs.map((r, i) => (
-              <button key={r.run.name} className={i === active ? "active" : ""} onClick={() => setActive(i)}>
-                {r.run.name}{Object.keys(r.layout).length ? " ✓" : ""}
+          <nav className="tabs" role="tablist">
+            {([["results", "Results"], ["layout", "Plate layout"], ["qc", "QC"], ["expression", "Gene expression"]] as [Tab, string][]).map(([k, label]) => (
+              <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
+                {label}
+                {k === "qc" && report && (report.counts.fail + report.counts.warn > 0) && (
+                  <span className={"badge" + (report.counts.fail ? " fail" : "")}
+                    title={`${report.counts.fail} fail, ${report.counts.warn} warning(s)`}>{report.counts.fail + report.counts.warn}</span>
+                )}
               </button>
             ))}
           </nav>
-          <nav className="tabs" role="tablist">
-            {([["results", "Results"], ["layout", "Plate layout"], ["expression", "Gene expression"]] as [Tab, string][]).map(([k, label]) => (
-              <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>{label}</button>
-            ))}
-          </nav>
-          {tab === "results" && <RunView key={cur.run.name} {...cur} />}
+          {tab === "results" && (
+            <RunView key={cur.run.name} {...cur} report={report!} nRuns={runs.length}
+              onSettings={(s) => setSettings(active, s)} onApplyAll={() => applySettingsToAll(cur.settings)} />
+          )}
           {tab === "layout" && (
             <PlateEditor key={cur.run.name} runName={cur.run.name} an={cur.an} layout={cur.layout} setLayout={setLayout(active)}
               otherRuns={runs.filter((_, i) => i !== active && Object.keys(runs[i].layout).length).map((r) => ({ name: r.run.name, layout: r.layout }))} />
           )}
-          {tab === "expression" && <Expression key={cur.run.name} runName={cur.run.name} an={cur.an} layout={cur.layout} />}
+          {tab === "qc" && (
+            <QcView key={cur.run.name} an={cur.an} layout={cur.layout} report={report!} exclude={cur.exclude}
+              setExclude={setExclude(active)} qc={qc} setQc={setQc} />
+          )}
+          {tab === "expression" && <Expression key={cur.run.name} runName={cur.run.name} an={cur.an} layout={cur.layout} exclude={cur.exclude} />}
         </main>
       )}
     </div>
   );
 }
 
-function RunView({ run, an, layout }: Loaded) {
+type Show = "all" | "amp" | "sel";
+type AmpData = "bs" | "fl";
+type MeltData = "deriv" | "fl";
+
+interface RunViewProps extends Loaded {
+  report: QcReport;
+  nRuns: number;
+  onSettings: (s: CorrectionSettings) => void;
+  onApplyAll: () => void;
+}
+
+function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSettings, onApplyAll }: RunViewProps) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [hover, setHover] = useState<number | null>(null);
   const [logY, setLogY] = useState(false);
+  const [show, setShow] = useState<Show>("all");
+  const [ampData, setAmpData] = useState<AmpData>("bs");
+  const [meltData, setMeltData] = useState<MeltData>("deriv");
+  const [dialog, setDialog] = useState(false);
+
   const amplified = useMemo(() => Array.from(an.cq).filter((v) => !Number.isNaN(v)), [an]);
   const [lo, hi] = amplified.length ? [Math.min(...amplified), Math.max(...amplified)] : [0, 1];
-  const colors = useMemo(() => Array.from(an.cq, (v) => (Number.isNaN(v) ? "#9aa0a6" : cqColor(v, lo, hi))), [an, lo, hi]);
+  const colors = useMemo(() => Array.from(an.cq, (v, i) => {
+    if (show === "amp" && Number.isNaN(v)) return "";
+    if (show === "sel" && sel.size && !sel.has(i)) return "";
+    return Number.isNaN(v) ? "#9aa0a6" : cqColor(v, lo, hi);
+  }), [an, lo, hi, show, sel]);
   const highlight = useMemo(() => {
-    const h = new Set(sel);
+    const h = show === "sel" ? new Set<number>() : new Set(sel);
     if (hover !== null) h.add(hover);
     return h;
-  }, [sel, hover]);
-  const logSeries = useMemo(() => an.bs.map((s) => s.map((v) => Math.max(v, 1))), [an]);
+  }, [sel, hover, show]);
+  const ampSeries = ampData === "bs" ? an.bs : eff.amp;
+  const logSeries = useMemo(() => ampSeries.map((s) => s.map((v) => Math.max(v, 1))), [ampSeries]);
   const shown = [...sel].sort((a, b) => a - b);
   const fmt = (v: number, d = 2) => (Number.isNaN(v) ? "–" : v.toFixed(d));
   const named = (i: number) => { const d = layout[WELLS[i]]; return d ? [d.sample, d.target].filter(Boolean).join(" · ") : ""; };
+  const wellLabel = (i: number) => [WELLS[i], named(i), Number.isNaN(an.cq[i]) ? "no Cq" : `Cq ${fmt(an.cq[i])}`,
+    Number.isNaN(an.tm[i]) ? "" : `Tm ${fmt(an.tm[i], 1)} °C`].filter(Boolean).join(" · ");
+  const pick = (i: number, add: boolean) => {
+    if (!add) return setSel(sel.size === 1 && sel.has(i) ? new Set() : new Set([i]));
+    const s = new Set(sel);
+    if (s.has(i)) s.delete(i); else s.add(i);
+    setSel(s);
+  };
+  const manual = settings.threshold !== null;
 
   return (
     <section className="run">
       <div className="stats">
         <span><b>{amplified.length}</b> of 384 wells amplified</span>
-        <span>threshold <b>{an.threshold.toFixed(0)}</b> RFU</span>
-        <span>corrections: {run.wellFactors ? "instrument well factors + " : ""}adaptive baseline</span>
+        <span>threshold <b>{an.threshold.toFixed(0)}</b> RFU{manual && <span className="chip warn-chip">manual</span>}</span>
+        <button className="linklike muted" onClick={() => setDialog(true)} title="Change corrections">
+          corrections: {eff.wellFactors ? "instrument well factors + " : run.wellFactors ? "well factors off · " : ""}{baselineText(settings.baseline)}
+        </button>
         {[...an.ampliconEfficiency].map(([g, e]) => (
           <span key={g} className="chip" title="Mean efficiency of wells with this melt peak (2.0 = 100 %). Reads ~0.05–0.1 low; see README.">
             {g}: E = {e.toFixed(2)}
           </span>
         ))}
-        <button onClick={() => downloadCsv(`${run.name}_summary.csv`, summaryRows(run, an, layout))}>Export CSV</button>
+        <span className="stats-actions">
+          <button onClick={() => setDialog(true)}>⚙ Corrections…</button>
+          <button onClick={() => downloadCsv(`${run.name}_summary.csv`, summaryRows(eff, an, layout, settings, exclude, report))}>Export CSV</button>
+        </span>
       </div>
-      {run.warnings.map((w) => <div key={w} className="warning">{w}</div>)}
+      {eff.warnings.map((w) => <div key={w} className="warning">{w}</div>)}
+
+      <div className="toolbar">
+        <label>Show{" "}
+          <select value={show} onChange={(e) => setShow(e.target.value as Show)}>
+            <option value="all">All wells</option>
+            <option value="amp">Amplified wells</option>
+            <option value="sel">Selected wells only</option>
+          </select>
+        </label>
+        <span className="muted small">
+          Hover a curve to identify it · click to select (Shift/⌘ adds) · drag to zoom, double-click to reset
+        </span>
+      </div>
 
       <div className="grid">
         <div className="card">
           <div className="card-head">
             <h2>Amplification</h2>
-            <label><input type="checkbox" checked={logY} onChange={(e) => setLogY(e.target.checked)} /> log scale</label>
+            <span className="card-controls">
+              <select value={ampData} onChange={(e) => setAmpData(e.target.value as AmpData)} aria-label="Amplification data">
+                <option value="bs">Baseline-subtracted</option>
+                <option value="fl">Before baseline subtraction</option>
+              </select>
+              <label><input type="checkbox" checked={logY} onChange={(e) => setLogY(e.target.checked)} /> log</label>
+            </span>
           </div>
-          <CurveChart x={run.cycles} series={logY ? logSeries : an.bs} colors={colors} highlight={highlight}
-            logY={logY} hline={an.threshold} xLabel="Cycle" yLabel="RFU (baseline-subtracted)" />
+          <CurveChart x={eff.cycles} series={logY ? logSeries : ampSeries} colors={colors} highlight={highlight}
+            logY={logY} zoomKey={ampData}
+            hline={ampData === "bs" ? an.threshold : undefined}
+            onHlineChange={ampData === "bs" ? (v) => onSettings({ ...settings, threshold: Number(v.toPrecision(3)) }) : undefined}
+            xLabel="Cycle" yLabel={ampData === "bs" ? "RFU (baseline-subtracted)" : "RFU"}
+            onHover={setHover} onPick={pick} label={wellLabel} />
         </div>
         <div className="card">
-          <div className="card-head"><h2>Melt curve</h2></div>
-          <CurveChart x={run.temps} series={an.dmelt} colors={colors} highlight={highlight} xLabel="Temperature (°C)" yLabel="−dF/dT" />
+          <div className="card-head">
+            <h2>Melt curve</h2>
+            <span className="card-controls">
+              <select value={meltData} onChange={(e) => setMeltData(e.target.value as MeltData)} aria-label="Melt data">
+                <option value="deriv">Derivative (−dF/dT)</option>
+                <option value="fl">Fluorescence (F)</option>
+              </select>
+            </span>
+          </div>
+          <CurveChart x={eff.temps} series={meltData === "deriv" ? an.dmelt : eff.melt} colors={colors} highlight={highlight}
+            zoomKey={meltData} xLabel="Temperature (°C)" yLabel={meltData === "deriv" ? "−dF/dT" : "RFU"}
+            onHover={setHover} onPick={pick} label={wellLabel} />
         </div>
         <div className="card wide">
           <div className="card-head">
@@ -167,10 +269,15 @@ function RunView({ run, an, layout }: Loaded) {
                 ? [WELLS[hover], named(hover), `Cq ${fmt(an.cq[hover])}`, `E ${fmt(an.efficiency[hover], 3)}`, `Tm ${fmt(an.tm[hover], 1)} °C`].filter(Boolean).join(" · ")
                 : "Drag to select wells; their curves are highlighted."}
             </span>
+            <button onClick={() => setSel(new Set())} disabled={!sel.size}>Clear selection</button>
           </div>
-          <PlateMap selected={sel} onHover={setHover}
+          <PlateMap selected={sel} onHover={setHover} hovered={hover}
             onSelect={(s, add) => setSel(add ? new Set([...sel, ...s]) : s)}
-            cell={(i) => Number.isNaN(an.cq[i]) ? { label: "" } : { label: an.cq[i].toFixed(1), background: cqColor(an.cq[i], lo, hi), className: "dark" }} />
+            cell={(i) => {
+              const x = exclude.has(WELLS[i]) ? " excl-mark" : "";
+              return Number.isNaN(an.cq[i]) ? { label: "", className: x.trim() || undefined }
+                : { label: an.cq[i].toFixed(1), background: cqColor(an.cq[i], lo, hi), className: "dark" + x };
+            }} />
         </div>
         {shown.length > 0 && (
           <div className="card wide">
@@ -179,10 +286,10 @@ function RunView({ run, an, layout }: Loaded) {
               <thead><tr><th>Well</th><th>Sample · target</th><th>Cq</th><th>Efficiency</th><th>Tm (°C)</th><th>Amplicon</th><th>Well factor</th></tr></thead>
               <tbody>
                 {shown.map((i) => (
-                  <tr key={i}>
+                  <tr key={i} className={hover === i ? "hov" : ""} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
                     <td>{WELLS[i]}</td><td>{named(i) || "–"}</td><td>{fmt(an.cq[i])}</td><td>{fmt(an.efficiency[i], 3)}</td>
                     <td>{fmt(an.tm[i], 1)}</td><td>{an.amplicon[i] ?? "–"}</td>
-                    <td>{run.wellFactors ? run.wellFactors[i].toFixed(3) : "–"}</td>
+                    <td>{eff.wellFactors ? eff.wellFactors[i].toFixed(3) : "–"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -190,6 +297,9 @@ function RunView({ run, an, layout }: Loaded) {
           </div>
         )}
       </div>
+
+      <CorrectionsDialog open={dialog} onClose={() => setDialog(false)} run={run} settings={settings}
+        threshold={an.threshold} onChange={onSettings} onApplyAll={onApplyAll} nRuns={nRuns} />
     </section>
   );
 }

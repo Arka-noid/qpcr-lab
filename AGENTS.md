@@ -37,11 +37,15 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 - `src/core/` — no UI; everything tested.
   - `zpcr.ts` file reader; `analysis.ts` pipeline; `layout.ts` plate layouts + CSV
     import/export (own format, old Python editor format, Maestro-style exports);
-    `expression.ts` relative quantification + Welch t-test; `numeric.ts` NumPy/pandas-
-    exact helpers (gradient, rolling mean, polyfit, half-even rounding).
-- `src/app/` — React UI: `App.tsx` (runs, tabs, Results view), `PlateEditor.tsx`,
-  `Expression.tsx`, `CurveChart.tsx` (canvas, no chart library), `PlateMap.tsx`,
-  `storage.ts` (layouts in localStorage only, all access try/catch).
+    `expression.ts` relative quantification + Welch t-test; `qc.ts` replicate statistics and
+    QC rules (TypeScript only, like expression); `numeric.ts` NumPy/pandas-exact helpers
+    (gradient, rolling mean, polyfit, half-even rounding).
+- `src/app/` — React UI: `App.tsx` (runs, tabs, Results view), `RunPicker.tsx` (run
+  dropdown, close runs), `settings.ts` (per-run correction settings; all analysis goes
+  through `analyseRun`), `CorrectionsDialog.tsx`, `QcView.tsx` (QC tab, rules dialog, well
+  exclusion), `PlateEditor.tsx`, `Expression.tsx`, `CurveChart.tsx` (canvas, no chart
+  library; hover, click-select, box zoom, draggable threshold), `PlateMap.tsx`, `storage.ts`
+  (layouts and excluded wells in localStorage only, all access try/catch).
 - `reference/` — Python reference implementation and JSON exporter.
 
 ## File format facts (worked out from real files; keep in sync with zpcr.ts header)
@@ -68,6 +72,14 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   values (2.1–2.6). **Known bias: reads ~0.05–0.1 low** on ideal logistic curves; the
   synthetic tests document this with loose bounds — tighten them when the estimator
   improves. Do not add fallbacks that fit near the threshold (tried: gave > 2.3).
+- **Baseline options** (`analyse(run, threshold, options)`, mirrored in Python and covered
+  by parity variants): adaptive (default) or one fixed window; window/gap/min-rise
+  adjustable. A fixed early window misplaces later baselines on drifting background
+  (~1 cycle Cq shift on synthetic data, threshold 2–3× higher on a real run); the UI warns.
+- **QC** (`qc.ts`): defaults NTC/NRT fail if Cq < 38, late Cq > 35, replicate SD > 0.3,
+  outlier = one well > 0.5 cycle from the median of the others (groups of ≥ 3 only; pairs
+  are never guessed), Tm off target > 1 °C, target mean efficiency outside 1.75–2.15
+  (wide because of the estimator's low bias). Excluded wells leave QC and expression.
 - Well factors change Cq by ~0.001 cycles (replicates sit in neighbouring wells); they
   matter for absolute RFU.
 - Expression: wells typed Unknown/blank only; control Cq = mean over control-condition
@@ -84,11 +96,9 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
    based on Maestro's usual column names, tested with a synthetic example only).
 3. Better efficiency estimator (model-based, e.g. logistic/5PL fit over the whole curve),
    validated on synthetic curves and a dilution series.
-4. Exclude individual wells (outliers) in Gene expression — `excludeWells` exists in
-   `geneExpression()` but has no UI.
-5. Standard curves (efficiency from dilution series), multi-plate / inter-run calibration.
-6. Wider instrument support (96-well, multi-dye) — only with real example files.
-7. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
+4. Standard curves (efficiency from dilution series), multi-plate / inter-run calibration.
+5. Wider instrument support (96-well, multi-dye) — only with real example files.
+6. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
 
 ## Conventions
 

@@ -292,14 +292,27 @@ def _flush(wells, t, labels):
             labels[w] = lab
 
 
-def analyse(run: Run, threshold: float | None = None) -> Analysis:
-    """Full pipeline: adaptive baseline -> Cq -> efficiency -> melt."""
-    bs0, _ = baseline_subtract(run.amp)
-    cq0, _ = call_cq(bs0, threshold)
-    bs, noise = baseline_subtract(run.amp, cq0)
+def analyse(run: Run, threshold: float | None = None, baseline: str = "adaptive",
+            first: int = 3, last: int = 10, span: int = 8, gap: int = 3,
+            min_rise: float = 10.0) -> Analysis:
+    """Full pipeline: baseline -> Cq -> efficiency -> melt.
+
+    ``baseline="adaptive"`` (default): a first pass on cycles [first, last]
+    gives a rough Cq, then each amplified well gets a line fitted on the
+    ``span`` cycles ending ``gap`` cycles before it. ``baseline="fixed"``:
+    every well uses cycles [first, last].
+    """
+    if baseline == "fixed":
+        bs, noise = baseline_subtract(run.amp, None, first, last)
+    elif baseline == "adaptive":
+        bs0, _ = baseline_subtract(run.amp, None, first, last)
+        cq0, _ = call_cq(bs0, threshold, first, last, min_rise)
+        bs, noise = baseline_subtract(run.amp, cq0, first, last, span, gap)
+    else:
+        raise ValueError(f"unknown baseline mode {baseline!r}")
     if threshold is None:
         threshold = float(10 * noise.median())
-    cq, threshold = call_cq(bs, threshold)
+    cq, threshold = call_cq(bs, threshold, first, last, min_rise)
     eff, r2 = well_efficiency(bs, cq, threshold)
     dmelt = melt_derivative(run.melt)
     tm = melt_peaks(dmelt).where(cq.notna())

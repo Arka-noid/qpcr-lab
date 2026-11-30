@@ -27,6 +27,13 @@ interface Ref {
   amplicon: (string | null)[];
   noise: (number | null)[];
   bs_cycle20: (number | null)[];
+  variants?: {
+    options: { threshold?: number; baseline?: "adaptive" | "fixed"; first?: number; last?: number; span?: number; gap?: number; min_rise?: number };
+    threshold: number;
+    noise: (number | null)[];
+    cq: (number | null)[];
+    efficiency: (number | null)[];
+  }[];
 }
 
 function same(actual: ArrayLike<number>, expected: (number | null)[], tol: number) {
@@ -56,6 +63,16 @@ describe.skipIf(!DATA_DIR || refs.length === 0)("parity with Python reference", 
       same(a.efficiency, ref.efficiency, 1e-6);
       same(a.tm, ref.tm, 1e-9);
       expect(a.amplicon).toEqual(ref.amplicon);
+      expect(ref.variants?.length, "reference JSON predates analysis options; re-export it").toBeGreaterThan(0);
+      for (const v of ref.variants!) {
+        const { threshold = null, min_rise, ...rest } = v.options;
+        const b = analyse(run, threshold, { ...rest, ...(min_rise !== undefined ? { minRise: min_rise } : {}) });
+        const tag = JSON.stringify(v.options);
+        expect(b.threshold, tag).toBeCloseTo(v.threshold, 6);
+        same(b.noise, v.noise, 1e-6);
+        same(b.cq, v.cq, 1e-6);
+        same(b.efficiency, v.efficiency, 1e-6);
+      }
     });
   }
 });

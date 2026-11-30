@@ -13,10 +13,11 @@ export interface PlateMapProps {
   selected: Set<number>;
   onSelect: (wells: Set<number>, additive: boolean) => void;
   onHover: (well: number | null) => void;
+  hovered?: number | null;    // e.g. the curve under the pointer in a chart
 }
 
 /** 16 x 24 plate. Drag to select a rectangle; Shift/Cmd adds; click a row or column header to select it. */
-export function PlateMap({ cell, selected, onSelect, onHover }: PlateMapProps) {
+export function PlateMap({ cell, selected, onSelect, onHover, hovered = null }: PlateMapProps) {
   const drag = useRef<{ anchor: number; additive: boolean } | null>(null);
 
   const rect = (a: number, b: number) => {
@@ -41,7 +42,7 @@ export function PlateMap({ cell, selected, onSelect, onHover }: PlateMapProps) {
           const i = ri * N_COLS + c, d = cell(i);
           return (
             <div key={i}
-              className={"well" + (selected.has(i) ? " sel" : "") + (d.background ? "" : " empty") + (d.className ? " " + d.className : "")}
+              className={"well" + (selected.has(i) ? " sel" : "") + (hovered === i ? " hov" : "") + (d.background ? "" : " empty") + (d.className ? " " + d.className : "")}
               style={d.background ? { background: d.background } : undefined}
               title={d.title ?? WELLS[i]}
               onMouseDown={(e) => {

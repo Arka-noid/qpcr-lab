@@ -2,8 +2,9 @@
 // tests/parity.test.ts checks both give the same numbers.
 //
 // Pipeline (analyse):
-//   1. adaptive baseline: straight line fitted to the cycles just before each
-//      well takes off (the raw background drifts upward and levels off)
+//   1. baseline: straight line fitted to the cycles just before each well
+//      takes off (adaptive, default; the raw background drifts upward and
+//      levels off) or to one fixed cycle window for all wells
 //   2. threshold = 10 x median baseline noise; Cq by linear interpolation
 //   3. efficiency per well from log-linear fit of the exponential phase
 //   4. melt: -dF/dT, main peak = Tm; wells grouped by Tm into amplicons
@@ -157,13 +158,38 @@ export function ampliconGroups(tm: Float64Array, gap = 1.0): (string | null)[] {
   return labels;
 }
 
-export function analyse(run: Run, threshold: number | null = null): Analysis {
+export interface AnalysisOptions {
+  /**
+   * "adaptive" (default): a first pass on cycles first..last gives a rough Cq,
+   * then each amplified well gets a line fitted on the `span` cycles ending
+   * `gap` cycles before it. "fixed": every well uses cycles first..last.
+   */
+  baseline?: "adaptive" | "fixed";
+  first?: number;    // baseline window start (cycle); default 3
+  last?: number;     // fixed window end / first-pass end; default 10
+  span?: number;     // adaptive window length; default 8
+  gap?: number;      // adaptive: cycles left between window end and Cq; default 3
+  minRise?: number;  // amplified only if final RFU >= minRise x threshold; default 10
+}
+
+export const DEFAULT_ANALYSIS: Required<AnalysisOptions> = {
+  baseline: "adaptive", first: 3, last: 10, span: 8, gap: 3, minRise: 10,
+};
+
+export function analyse(run: Run, threshold: number | null = null, options: AnalysisOptions = {}): Analysis {
   const { cycles, temps } = run;
-  const pass1 = baselineSubtract(cycles, run.amp);
-  const cq0 = callCq(cycles, pass1.bs, threshold).cq;
-  const { bs, noise } = baselineSubtract(cycles, run.amp, cq0);
+  const o = { ...DEFAULT_ANALYSIS, ...options };
+  const win = { first: o.first, last: o.last };
+  let bs: Float64Array[], noise: Float64Array;
+  if (o.baseline === "fixed") {
+    ({ bs, noise } = baselineSubtract(cycles, run.amp, null, win));
+  } else {
+    const pass1 = baselineSubtract(cycles, run.amp, null, win);
+    const cq0 = callCq(cycles, pass1.bs, threshold, { ...win, minRise: o.minRise }).cq;
+    ({ bs, noise } = baselineSubtract(cycles, run.amp, cq0, { ...win, span: o.span, gap: o.gap }));
+  }
   const thr = threshold ?? 10 * median(noise);
-  const { cq } = callCq(cycles, bs, thr);
+  const { cq } = callCq(cycles, bs, thr, { ...win, minRise: o.minRise });
   const { eff, r2 } = wellEfficiency(cycles, bs, cq, thr);
   const dmelt = meltDerivative(temps, run.melt);
   const tm = meltPeaks(temps, dmelt).map((t, i) => (Number.isNaN(cq[i]) ? NaN : t));
