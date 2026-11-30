@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: No lab data in the repository
+        run: npm run check-data
+      - run: npm run typecheck
+      # Real-data parity tests are skipped here: real data never leaves the lab's machines.
+      - run: npm test
+      - run: npm run build

@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+
+# ---- Lab data never goes into this repository ----
+# Instrument files, exports and anything in local-data/ stay on your machine.
+local-data/
+*.zpcr
+*.pcrd
+*.rdml
+*.xlsx
+*.Plateread
+*.Dcal
+*.wcal
+
+# Personal Claude Code settings
+.claude/settings.local.json
+*.tsbuildinfo
