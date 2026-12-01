@@ -1,7 +1,7 @@
 // Plate layouts: what is in each well (sample, target, type, condition).
 //
-// CSV format (same as the original Python plate editor, plus an optional
-// "condition" column):  well,row,column,sample,target,type,condition
+// CSV format (same as the original Python plate editor, plus optional
+// "condition" and "quantity" columns):  well,row,column,sample,target,type,condition,quantity
 // Maestro-style exports are also accepted on import: columns named Well,
 // Sample, Target and Content (Unkn / NTC / Std / NRT / Pos Ctrl / Neg Ctrl),
 // with wells written A1 or A01.
@@ -17,6 +17,8 @@ export interface WellInfo {
   type: WellType;
   /** Biological group the sample belongs to (e.g. "treated"); blank = the sample itself. */
   condition: string;
+  /** Starting quantity of a Standard well (any unit, e.g. copies or ng); absent = none. */
+  quantity?: number;
 }
 
 export type Layout = Record<string, WellInfo>; // keyed by well name; absent = unassigned
@@ -24,7 +26,7 @@ export type Layout = Record<string, WellInfo>; // keyed by well name; absent = u
 export const emptyWell = (): WellInfo => ({ sample: "", target: "", type: "", condition: "" });
 
 export function isEmptyInfo(d: WellInfo | undefined): boolean {
-  return !d || (!d.sample && !d.target && !d.type && !d.condition);
+  return !d || (!d.sample && !d.target && !d.type && !d.condition && d.quantity === undefined);
 }
 
 /** Drop wells with nothing assigned. */
@@ -81,6 +83,28 @@ export function applyToWells(
   return { layout: out, next: numbered ? num.start + Math.ceil(list.length / reps) : num.start };
 }
 
+export interface DilutionOptions {
+  start: number;          // quantity of the first (most concentrated) level
+  factor: number;         // each level is start / factor^k (e.g. 10 for a 10-fold series)
+  replicates: number;     // wells per level
+  order: "row" | "col";   // fill across rows or down columns
+}
+
+/**
+ * Mark wells as a Standard dilution series: in fill order, every `replicates`
+ * wells form one level with quantity start / factor^level. Other fields are kept.
+ */
+export function applyDilutionSeries(layout: Layout, wells: Iterable<string>, o: DilutionOptions): Layout {
+  const out: Layout = { ...layout };
+  const reps = Math.max(1, Math.floor(o.replicates) || 1);
+  orderWells(wells, o.order).forEach((w, i) => {
+    const level = Math.floor(i / reps);
+    const q = o.start / o.factor ** level;
+    out[w] = { ...(out[w] ?? emptyWell()), type: "Standard", quantity: Number(q.toPrecision(12)) };
+  });
+  return out;
+}
+
 export function clearWells(layout: Layout, wells: Iterable<string>): Layout {
   const out = { ...layout };
   for (const w of wells) delete out[w];
@@ -107,10 +131,10 @@ export function pasteGrid(layout: Layout, text: string, topLeft: string, field: 
 
 export function layoutToCsv(layout: Layout): string {
   const esc = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  const lines = ["well,row,column,sample,target,type,condition"];
+  const lines = ["well,row,column,sample,target,type,condition,quantity"];
   for (const w of WELLS) {
     const d = layout[w] ?? emptyWell();
-    lines.push([w, w[0], w.slice(1), d.sample, d.target, d.type, d.condition].map(esc).join(","));
+    lines.push([w, w[0], w.slice(1), d.sample, d.target, d.type, d.condition, d.quantity ?? ""].map(String).map(esc).join(","));
   }
   return lines.join("\n") + "\n";
 }
@@ -153,6 +177,7 @@ export function layoutFromCsv(text: string): ImportResult {
   const col = (...names: string[]) => head.findIndex((h) => names.includes(h));
   const iWell = col("well"), iSample = col("sample", "sample name"), iTarget = col("target", "target name", "gene");
   const iType = col("type", "content", "sample type"), iCond = col("condition", "biological set name", "group");
+  const iQty = col("quantity", "starting quantity", "starting quantity (sq)", "sq", "concentration");
   const layout: Layout = {};
   let skipped = 0;
   for (const r of rows.slice(headerIdx + 1)) {
@@ -165,6 +190,8 @@ export function layoutFromCsv(text: string): ImportResult {
       type: iType >= 0 ? toType(r[iType] ?? "") : "",
       condition: iCond >= 0 ? (r[iCond] ?? "").trim() : "",
     };
+    const q = iQty >= 0 ? Number((r[iQty] ?? "").trim().replace(",", ".")) : NaN;
+    if ((r[iQty] ?? "").trim() !== "" && Number.isFinite(q) && q > 0) d.quantity = q;
     // Multi-dye exports list a well once per dye; keep the first non-empty entry.
     if (!isEmptyInfo(d) && isEmptyInfo(layout[w])) layout[w] = d;
   }

@@ -68,7 +68,7 @@ export function BarChart({ res, control, errMode, mult, svgRef }: {
           <text x={L - 6} y={y(t) + 4} textAnchor="end" className="axis">{t}</text></g>
       ))}
       <line x1={L} x2={W - 10} y1={y(0)} y2={y(0)} className="zero" />
-      <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" className="axis">log2 fold change</text>
+      <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" className="axis">log2 relative expression</text>
       {targets.map((t, ti) => {
         const gx = L + ti * groupW + (groupW - barW * conds.length) / 2;
         return (

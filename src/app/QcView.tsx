@@ -177,6 +177,9 @@ const RULE_FIELDS: { key: keyof QcSettings; label: string; unit: string; step: n
   { key: "tmTolerance", label: "Warn when a melt peak is off its target's Tm by more than", unit: "°C", step: 0.1 },
   { key: "effMin", label: "Warn when target mean efficiency is below", unit: "", step: 0.05 },
   { key: "effMax", label: "… or above", unit: "", step: 0.05 },
+  { key: "stdMinR2", label: "Warn when a standard curve's R² is below", unit: "", step: 0.005 },
+  { key: "stdEffMin", label: "Warn when standard-curve efficiency (E) is below", unit: "", step: 0.01 },
+  { key: "stdEffMax", label: "… or above", unit: "", step: 0.01 },
 ];
 
 function QcRulesDialog({ open, onClose, qc, setQc }: { open: boolean; onClose: () => void; qc: QcSettings; setQc: (s: QcSettings) => void }) {

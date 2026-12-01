@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  WELLS, combinePlates, conditionOf, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
+  WELLS, combinePlates, conditionOf, standardCurves, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
   type Analysis, type Assay, type ExpressionResult, type Layout, type PlateInput,
 } from "../core";
 import { version } from "../../package.json";
@@ -11,7 +11,7 @@ import { downloadText } from "./storage";
 const CTRL_GUESS = /ctrl|control|untreated|vehicle|mock|wt|baseline|dmso/i;
 const USABLE = new Set(["", "Unknown"]);
 
-type EffMode = "assume" | "measured" | "library" | "custom";
+type EffMode = "assume" | "measured" | "standard" | "library" | "custom";
 type ChartKind = "bar" | "box" | "volcano" | "cluster";
 
 export interface RunData {
@@ -34,6 +34,7 @@ export function Expression({ runs, active, assays }: Props) {
   const [studyRuns, setStudyRuns] = useState<string[]>(() => named.map((r) => r.name));
   const [calChoice, setCalChoice] = useState<string[] | null>(null); // null = all detected calibrators
   const [tTest, setTTest] = useState<"welch" | "student">("welch");
+  const [scaleTo, setScaleTo] = useState<"control" | "highest" | "lowest" | "average">("control");
   const [errMode, setErrMode] = useState<ErrMode>("sd");
   const [mult, setMult] = useState(1);
   const [chart, setChart] = useState<ChartKind>("bar");
@@ -79,17 +80,30 @@ export function Expression({ runs, active, assays }: Props) {
     return out;
   }, [targets.join("|"), study, runs, studyRuns, cur]);
 
+  // standard-curve efficiency per target: mean over the curves of the plates in use
+  const fromCurves = useMemo(() => {
+    const src = study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur];
+    const by = new Map<string, number[]>();
+    for (const r of src) for (const c of standardCurves(r.an.cq, r.layout, r.exclude))
+      if (Number.isFinite(c.efficiency)) by.set(c.target, [...(by.get(c.target) ?? []), c.efficiency]);
+    return Object.fromEntries([...by].map(([t, v]) => [t, v.reduce((a, b) => a + b, 0) / v.length])) as Record<string, number>;
+  }, [study, runs, studyRuns, cur]);
+
   const efficiencies = useMemo(() => {
     if (mode === "assume") return {};
+    if (mode === "standard") return fromCurves;
     if (mode === "measured") return measured;
     if (mode === "library") return libEff;
     return Object.fromEntries(Object.entries(custom).map(([t, v]) => [t, Number(v)]).filter(([, v]) => (v as number) > 1 && (v as number) <= 2.2));
-  }, [mode, measured, custom, JSON.stringify(libEff)]);
+  }, [mode, measured, fromCurves, custom, JSON.stringify(libEff)]);
 
   const res: ExpressionResult | null = useMemo(() => {
     if (!targets.length) return null;
-    return geneExpressionOf(records, { references: refsUsed, controlCondition: control, efficiencies, excludeWells: exclude, tTest });
-  }, [records, refsUsed.join("|"), control, efficiencies, exclude, tTest]);
+    const scaling = !control && scaleTo === "control" ? "average" : scaleTo;
+    return geneExpressionOf(records, { references: refsUsed, controlCondition: control, efficiencies, excludeWells: exclude, tTest, scaling });
+  }, [records, refsUsed.join("|"), control, efficiencies, exclude, tTest, scaleTo]);
+  const scaleLabel = control && scaleTo === "control" ? `vs ${control}`
+    : `scaled to the ${!control && scaleTo === "control" ? "average" : scaleTo} sample`;
 
   const dataName = study ? `study_${plates.length}_runs` : cur.name;
   const sourceCard = (
@@ -179,6 +193,14 @@ export function Expression({ runs, active, assays }: Props) {
           <h2>Control condition</h2>
           <select value={control} onChange={(e) => setControl(e.target.value)}>
             {conditions.map((c) => <option key={c}>{c}</option>)}
+            <option value="">(no control)</option>
+          </select>
+          <h2 className="mt">Scale to</h2>
+          <select value={!control && scaleTo === "control" ? "average" : scaleTo} onChange={(e) => setScaleTo(e.target.value as typeof scaleTo)}>
+            <option value="control" disabled={!control}>Control = 1</option>
+            <option value="highest">Highest sample = 1</option>
+            <option value="lowest">Lowest sample = 1</option>
+            <option value="average">Average (geometric mean) = 1</option>
           </select>
           <h2 className="mt">t-test</h2>
           <select value={tTest} onChange={(e) => setTTest(e.target.value as "welch" | "student")}>
@@ -191,6 +213,7 @@ export function Expression({ runs, active, assays }: Props) {
           <select value={mode} onChange={(e) => setMode(e.target.value as EffMode)}>
             <option value="assume">Assume 100 % (2^−ΔΔCq)</option>
             <option value="measured">Measured from curves (mean per target)</option>
+            <option value="standard" disabled={!Object.keys(fromCurves).length}>From standard curves{Object.keys(fromCurves).length ? "" : " (none in this data)"}</option>
             <option value="library">From assay library</option>
             <option value="custom">Enter per target (e.g. from a standard curve)</option>
           </select>
@@ -199,6 +222,11 @@ export function Expression({ runs, active, assays }: Props) {
             return <p className="hint">{missing.length
               ? <>No library efficiency for {missing.join(", ")}: 2.00 (100 %) is used for {missing.length === 1 ? "it" : "them"}.</>
               : "Every target has a library efficiency."}</p>;
+          })()}
+          {mode === "standard" && (() => {
+            const missing = targets.filter((t) => !fromCurves[t]);
+            return <p className="hint">{Object.entries(fromCurves).map(([t, e]) => `${t} ${e.toFixed(3)}`).join(", ")}
+              {missing.length ? `. No curve for ${missing.join(", ")}: 2.00 is used.` : ""}</p>;
           })()}
           {mode === "measured" && <p className="hint">Curve-based efficiency reads ~0.05–0.1 low and scatters; prefer a dilution series.</p>}
           {mode === "custom" && (
@@ -230,7 +258,7 @@ export function Expression({ runs, active, assays }: Props) {
         <>
           <div className="card">
             <div className="card-head">
-              <h2>Expression vs {control} (normalised to {refsUsed.join(", ") || "–"})</h2>
+              <h2>Expression {scaleLabel} (normalised to {refsUsed.join(", ") || "–"})</h2>
               <nav className="seg" role="tablist">
                 {([["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["cluster", "Clustergram"]] as [ChartKind, string][]).map(([k, l]) => (
                   <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => setChart(k)}>{l}</button>
@@ -261,7 +289,7 @@ export function Expression({ runs, active, assays }: Props) {
                 <label>p &lt; <input type="number" className="num-s" min={0.0001} max={1} step={0.01} value={pThr} onChange={(e) => setPThr(Math.min(1, Math.max(1e-6, Number(e.target.value) || 0.05)))} /></label>
                 <SchemeSelect scheme={scheme} setScheme={setScheme} />
               </>}>
-                {(ref) => <VolcanoChart res={res} control={control} fcThreshold={fc} pThreshold={pThr} scheme={scheme} svgRef={ref} only={volcanoOnly} />}
+                {(ref) => !control ? <p className="hint">The volcano plot compares conditions with a control; choose one.</p> : <VolcanoChart res={res} control={control} fcThreshold={fc} pThreshold={pThr} scheme={scheme} svgRef={ref} only={volcanoOnly} />}
               </ChartFrame>
             )}
             {chart === "cluster" && (
@@ -280,7 +308,7 @@ export function Expression({ runs, active, assays }: Props) {
             <h2>By condition</h2>
             <table>
               <thead><tr><th>Target</th><th>Condition</th><th>n</th><th>Fold change</th><th>log2 FC (mean ± SD)</th><th>95 % CI (fold)</th>
-                <th>p ({testName}, vs {control})</th><th title="Shapiro-Wilk test of the log2 values; small p = unlikely to be normal">Normality p</th><th>Efficiency used</th></tr></thead>
+                <th>p ({testName}, vs {control || "–"})</th><th title="Shapiro-Wilk test of the log2 values; small p = unlikely to be normal">Normality p</th><th>Efficiency used</th></tr></thead>
               <tbody>
                 {res.conditions.map((c) => (
                   <tr key={c.target + c.condition}>

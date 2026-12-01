@@ -263,3 +263,10 @@ tr.sub td:nth-child(2) { color: var(--ink); padding-left: 18px; }
 .verdict.ideal { background: #32a46a; }
 .verdict.acceptable { background: #f79009; }
 .verdict.unstable { background: #d92d20; }
+
+/* ---- standard curves ---- */
+.std-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .std-grid { grid-template-columns: 1fr; } }
+.sw.inline { display: inline-block; width: 10px; height: 10px; vertical-align: -1px; }
+details.dilution { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+details.dilution summary { cursor: pointer; font-size: 13px; color: var(--muted); margin-bottom: 6px; }

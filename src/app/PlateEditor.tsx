@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  WELLS, WELL_TYPES, applyToWells, clearWells, compact, layoutFromCsv, layoutToCsv, pasteGrid, conditionOf,
+  WELLS, WELL_TYPES, applyDilutionSeries, applyToWells, clearWells, compact, layoutFromCsv, layoutToCsv, pasteGrid, conditionOf,
   matchAssays, referenceGeneSuggestions,
   type Analysis, type Assay, type Layout, type WellType,
 } from "../core";
@@ -29,6 +29,8 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
   const [num, setNum] = useState({ replicates: 3, start: 1, order: "row" as "row" | "col" });
   const [pasteField, setPasteField] = useState<"sample" | "target" | "condition">("sample");
   const [msg, setMsg] = useState("");
+  const [dil, setDil] = useState({ start: "1e5", factor: "10", replicates: "3" });
+  const dilOk = Number(dil.start) > 0 && Number(dil.factor) > 1 && Number(dil.replicates) >= 1;
   const history = useRef<Layout[]>([]);
 
   const change = (next: Layout) => {
@@ -126,7 +128,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
             const d = layout[WELLS[i]];
             const cls = [d?.type ? "t-" + d.type.replace(/\s/g, "") : "", flagged.has(WELLS[i]) ? "flag" : "", Number.isNaN(an.cq[i]) ? "unamp" : ""].join(" ");
             return {
-              label: d?.sample || (d?.type === "NTC" || d?.type === "NRT" ? d.type : ""),
+              label: d?.sample || (d?.type === "Standard" && d.quantity ? fmtQty(d.quantity) : d?.type === "NTC" || d?.type === "NRT" ? d.type : ""),
               background: d?.target ? colors.get(d.target) : d ? "var(--named)" : undefined,
               className: cls,
             };
@@ -135,7 +137,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
         <div className="hoverline muted">
           {h
             ? [h, hd?.sample && `sample ${hd.sample}`, hd?.target && `target ${hd.target}`, hd?.condition && `condition ${hd.condition}`,
-               hd?.type, Number.isNaN(an.cq[hover!]) ? "no amplification" : `Cq ${an.cq[hover!].toFixed(2)}`].filter(Boolean).join(" · ")
+               hd?.type, hd?.quantity !== undefined && `quantity ${fmtQty(hd.quantity)}`, Number.isNaN(an.cq[hover!]) ? "no amplification" : `Cq ${an.cq[hover!].toFixed(2)}`].filter(Boolean).join(" · ")
             : "Drag across wells to select. Shift/Cmd adds. Click a row letter or column number to select it."}
         </div>
       </div>
@@ -199,6 +201,31 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
                 <option value="sample">Sample</option><option value="target">Target</option><option value="condition">Condition</option>
               </select>.</p>
           </form>
+          <details className="dilution">
+            <summary>Standards: dilution series</summary>
+            <div className="row2">
+              <label>First (highest) quantity
+                <input value={dil.start} onChange={(e) => setDil({ ...dil, start: e.target.value })} placeholder="e.g. 1e5" /></label>
+              <label>Dilution factor
+                <input value={dil.factor} onChange={(e) => setDil({ ...dil, factor: e.target.value })} placeholder="10" /></label>
+            </div>
+            <div className="row2">
+              <label>Replicates per level
+                <input type="number" min={1} value={dil.replicates} onChange={(e) => setDil({ ...dil, replicates: e.target.value })} /></label>
+              <label>Fill order
+                <select value={num.order} onChange={(e) => setNum({ ...num, order: e.target.value as "row" | "col" })}>
+                  <option value="row">Across rows</option><option value="col">Down columns</option>
+                </select></label>
+            </div>
+            <div className="btns">
+              <button type="button" disabled={!sel.size || !dilOk} onClick={() => {
+                change(applyDilutionSeries(layout, selWells(), { start: Number(dil.start), factor: Number(dil.factor), replicates: Number(dil.replicates), order: num.order }));
+                setMsg(`Marked ${sel.size} wells as a ${dil.factor}-fold dilution series from ${dil.start}.`);
+              }}>Mark {sel.size} selected as standards</button>
+            </div>
+            <p className="hint">Sets type Standard and a quantity per level (first, first ÷ factor, …), in fill order. Give the standards
+              their target as usual; the Results tab then shows the standard curve, efficiency and quantities.</p>
+          </details>
           <datalist id="dl-sample">{suggestions("sample").map((v) => <option key={v} value={v} />)}</datalist>
           <datalist id="dl-target">{targetSuggestions.map((v) => <option key={v} value={v} />)}</datalist>
           <datalist id="dl-condition">{suggestions("condition").map((v) => <option key={v} value={v} />)}</datalist>
@@ -293,4 +320,10 @@ function topLeft(sel: Set<number>): string | null {
   if (!sel.size) return null;
   const rc = [...sel].map((i) => [Math.floor(i / 24), i % 24]);
   return WELLS[Math.min(...rc.map((x) => x[0])) * 24 + Math.min(...rc.map((x) => x[1]))];
+}
+
+/** Quantity in a short form: 100000 -> 1e5, 0.5 -> 0.5. */
+export function fmtQty(q: number): string {
+  if (q >= 1e4 || q < 1e-2) return q.toExponential(1).replace(".0e", "e").replace("e+", "e");
+  return String(Number(q.toPrecision(3)));
 }

@@ -189,3 +189,36 @@ describe("Maestro-style extras", () => {
     expect(stabilityVerdict(1.2, 0.2)).toBe("unstable");
   });
 });
+
+describe("scaling without a control", () => {
+  const { cq, layout } = plate([
+    ["S1", "a", "Ref", 18], ["S1", "a", "G", 25], ["S2", "a", "Ref", 18], ["S2", "a", "G", 24],
+    ["S3", "b", "Ref", 18], ["S3", "b", "G", 22], ["S4", "b", "Ref", 18], ["S4", "b", "G", 23],
+  ]);
+  const recs = recordsFromPlate(cq, layout);
+  const run = (scaling?: "highest" | "lowest" | "average" | "control", control = "") =>
+    geneExpressionOf(recs, { references: ["Ref"], controlCondition: control, scaling });
+  const fold = (r: ReturnType<typeof run>, s: string) => r.samples.find((x) => x.sample === s)!.fold;
+
+  it("sets the highest, lowest or geometric-mean sample to 1", () => {
+    expect(fold(run("highest"), "S3")).toBeCloseTo(1, 9);
+    expect(fold(run("highest"), "S1")).toBeCloseTo(2 ** -3, 9);
+    expect(fold(run("lowest"), "S1")).toBeCloseTo(1, 9);
+    const avg = run("average").samples.map((x) => Math.log2(x.fold));
+    expect(avg.reduce((a, b) => a + b, 0)).toBeCloseTo(0, 9);
+    expect(run().warnings.join(" ")).not.toMatch(/control condition/);
+  });
+
+  it("gives no p-values against a control but keeps ANOVA", () => {
+    const r = run("highest");
+    expect(r.conditions.every((c) => Number.isNaN(c.pValue))).toBe(true);
+    expect(r.anova[0].pValue).toBeCloseTo(run("control", "a").anova[0].pValue, 12);
+  });
+
+  it("with a control, rescaling moves values but not tests", () => {
+    const c = run("control", "a"), h = run("highest", "a");
+    const pb = (r: ReturnType<typeof run>) => r.conditions.find((x) => x.condition === "b")!;
+    expect(pb(h).pValue).toBeCloseTo(pb(c).pValue, 12);
+    expect(pb(c).meanLog2).toBeCloseTo(2, 9);
+  });
+});

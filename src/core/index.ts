@@ -9,3 +9,4 @@ export * from "./study";
 export * from "./refgenes";
 export * from "./cluster";
 export * from "./stats";
+export * from "./standards";

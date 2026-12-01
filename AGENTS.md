@@ -41,7 +41,8 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
     ANOVA + Tukey + Shapiro-Wilk per target; `stats.ts` distributions and tests (Student,
     BH, ptukey/Tukey HSD, Shapiro-Wilk AS R94, t CIs; checked against SciPy); `study.ts`
     multi-plate pooling + inter-run calibration; `refgenes.ts` geNorm M / CV / pairwise V;
-    `cluster.ts` hierarchical clustering + box-plot stats; `qc.ts` replicate statistics and
+    `cluster.ts` hierarchical clustering + box-plot stats; `standards.ts` standard curves
+    (Cq vs log10 quantity per target; slope, intercept, R², E; quantities of other wells); `qc.ts` replicate statistics and
     QC rules (TypeScript only, like expression); `suggest.ts` naming helpers (plate-structure
     detection from melt peaks, assay library matching/learning/CSV, reference-gene list;
     TypeScript only); `numeric.ts` NumPy/pandas-exact helpers
@@ -52,7 +53,8 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   exclusion), `PlateEditor.tsx` (name suggestions, Tm hint), `StructureCard.tsx` ("suggest
   layout from the data"), `AssayLibraryDialog.tsx`, `Expression.tsx` (single run or gene study,
   charts, ANOVA), `ExprCharts.tsx` (bar, box, volcano, clustergram), `RefGeneSelector.tsx`,
-  `chartExport.ts` (SVG / PNG at any scale, in the browser), `CurveChart.tsx` (canvas, no chart
+  `chartExport.ts` (SVG / PNG at any scale, in the browser), `StdCurve.tsx` (standard
+  curve card in Results), `CurveChart.tsx` (canvas, no chart
   library; hover, click-select, box zoom, draggable threshold), `PlateMap.tsx`, `storage.ts`
   (layouts, excluded wells and the assay library in localStorage only, all access try/catch;
   "forget them" clears all three).
@@ -111,6 +113,14 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   detected automatically as in Maestro; per target and plate, Cq shifts so the calibrators'
   mean sits at their mean over plates. Targets without a shared calibrator are pooled
   uncorrected, with a warning.
+- **Standard curves**: wells typed Standard with a `quantity` (optional field of a well; CSV
+  column `quantity`, Maestro's "Starting Quantity (SQ)" on import; the editor's dilution-series
+  tool sets type + quantities). Fit on individual wells, needs ≥ 3 wells on ≥ 2 levels.
+  E = 10^(−1/slope). QC rules `std-r2` (R² < 0.98) and `std-efficiency` (E outside 1.9–2.1);
+  Maestro's own defaults are only in a screenshot. Gene expression can use the curve's E.
+- **Scaling** (Maestro's options): control = 1, or highest / lowest / geometric-mean sample
+  = 1 per target when there is no control (control condition "(no control)"); the shift does
+  not change t-tests, ANOVA or Tukey; without a control there are no p-values vs control.
 - **Reference gene rating**: Maestro's Ideal/Acceptable/Unstable has no published cut-offs;
   we use M < 0.5 & CV < 0.25 (ideal), M < 1 & CV < 0.5 (acceptable) from Hellemans 2007.
 
@@ -125,10 +135,11 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
    guide's Results export columns are listed in docs/maestro-reference.md.
 3. Better efficiency estimator (model-based, e.g. logistic/5PL fit over the whole curve),
    validated on synthetic curves and a dilution series.
-4. Still missing from Maestro's feature list (see docs/maestro-reference.md): standard
-   curves (SQ, efficiency, R², and the R² QC rule), scatter plot and plate heat map in Gene
-   expression, scaling to highest/lowest/average without a control, Regression Cq mode,
-   drift correction, RDML export, reports.
+4. Still missing from Maestro's feature list (see docs/maestro-reference.md): scatter plot
+   and plate heat map in Gene expression, Regression Cq mode and drift correction (the
+   guide does not describe their algorithms; any version would be our own and needs the
+   Python reference + parity), RDML export, reports. Standard curves are not yet used to
+   report absolute quantities in Gene expression.
 5. Wider instrument support (96-well, multi-dye) — only with real example files.
 6. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
 

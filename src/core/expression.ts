@@ -83,6 +83,13 @@ export interface ExpressionOptions {
   excludeWells?: Set<string>;
   /** "welch" (default; unequal variances) or "student" (pooled variance, what CFX Maestro uses). */
   tTest?: "welch" | "student";
+  /**
+   * How expression is scaled per target (CFX Maestro's options): "control" (default when a
+   * control condition is given: control = 1), or "highest" / "lowest" / "average" (geometric
+   * mean) sample = 1, for data without a control (controlCondition ""). p-values against a
+   * control need one; ANOVA and Tukey do not depend on the scaling.
+   */
+  scaling?: "control" | "highest" | "lowest" | "average";
   /** Confidence level for group intervals (default 0.95). */
   ciLevel?: number;
 }
@@ -154,7 +161,9 @@ export function geneExpressionOf(records: WellRecord[], opts: ExpressionOptions)
   const targets = allTargets.filter((t) => !refs.includes(t));
   const samples = [...new Set(reps.map((r) => r.sample))].sort(natural);
   const condOfSample = new Map(reps.map((r) => [r.sample, r.condition]));
-  const ctrlSamples = samples.filter((s) => condOfSample.get(s) === opts.controlCondition);
+  const noControl = !opts.controlCondition;
+  // without a control, all samples form the (arbitrary) baseline; the scaling below sets the level
+  const ctrlSamples = noControl ? samples : samples.filter((s) => condOfSample.get(s) === opts.controlCondition);
 
   if (!refs.length) warnings.push("Choose at least one reference gene.");
   if (!ctrlSamples.length) warnings.push("Choose a control condition that has samples.");
@@ -173,7 +182,7 @@ export function geneExpressionOf(records: WellRecord[], opts: ExpressionOptions)
     const se = vals.length > 1
       ? Math.sqrt(vals.reduce((s, r) => s + (r.meanCq - m) ** 2, 0) / (vals.length - 1) / vals.length)
       : vals[0].sd / Math.sqrt(vals[0].n);
-    ctrl.set(t, { cq: m, se });
+    ctrl.set(t, { cq: m, se: noControl ? 0 : se });
   }
 
   // log2 RQ per sample and target, with technical SE
@@ -205,6 +214,17 @@ export function geneExpressionOf(records: WellRecord[], opts: ExpressionOptions)
         }
         sampleRows.push({ sample: s, condition: condOfSample.get(s)!, target: t, log2Nrq: v, fold: 2 ** v, seLog2: se, note });
       }
+    }
+  }
+
+  const scaling = opts.scaling ?? (noControl ? "average" : "control");
+  if (scaling !== "control") {
+    for (const t of targets) {
+      const rows = sampleRows.filter((r) => r.target === t && Number.isFinite(r.log2Nrq));
+      if (!rows.length) continue;
+      const v = rows.map((r) => r.log2Nrq);
+      const off = scaling === "highest" ? Math.max(...v) : scaling === "lowest" ? Math.min(...v) : v.reduce((a, b) => a + b, 0) / v.length;
+      for (const r of rows) { r.log2Nrq -= off; r.fold = 2 ** r.log2Nrq; }
     }
   }
 

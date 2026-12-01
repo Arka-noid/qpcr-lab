@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { DEFAULT_QC, qcReport, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
+import { DEFAULT_QC, qcReport, startingQuantities, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
 import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
@@ -8,6 +8,8 @@ import { RunPicker } from "./RunPicker";
 import { CorrectionsDialog } from "./CorrectionsDialog";
 import { analyseRun, baselineText, DEFAULT_SETTINGS, type Analysed, type CorrectionSettings } from "./settings";
 import { QcView } from "./QcView";
+import { StandardCurveCard } from "./StdCurve";
+import { fmtQty } from "./PlateEditor";
 import { cqColor } from "./colors";
 import { downloadCsv, summaryRows } from "./exportCsv";
 import { forgetAllLayouts, loadAssays, loadExcluded, loadLayout, saveAssays, saveExcluded, saveLayout } from "./storage";
@@ -193,6 +195,8 @@ function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSet
   const ampSeries = ampData === "bs" ? an.bs : eff.amp;
   const logSeries = useMemo(() => ampSeries.map((s) => s.map((v) => Math.max(v, 1))), [ampSeries]);
   const shown = [...sel].sort((a, b) => a - b);
+  const sq = useMemo(() => (report.standardCurves.some((c) => Number.isFinite(c.slope))
+    ? startingQuantities(an.cq, layout, report.standardCurves) : null), [an, layout, report]);
   const fmt = (v: number, d = 2) => (Number.isNaN(v) ? "–" : v.toFixed(d));
   const named = (i: number) => { const d = layout[WELLS[i]]; return d ? [d.sample, d.target].filter(Boolean).join(" · ") : ""; };
   const wellLabel = (i: number) => [WELLS[i], named(i), Number.isNaN(an.cq[i]) ? "no Cq" : `Cq ${fmt(an.cq[i])}`,
@@ -289,16 +293,22 @@ function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSet
                 : { label: an.cq[i].toFixed(1), background: cqColor(an.cq[i], lo, hi), className: "dark" + x };
             }} />
         </div>
+        {report.standardCurves.length > 0 && (
+          <StandardCurveCard curves={report.standardCurves} runName={run.name}
+            onHoverWell={(w) => setHover(w === null ? null : WELLS.indexOf(w))} />
+        )}
         {shown.length > 0 && (
           <div className="card wide">
             <div className="card-head"><h2>Selected wells ({shown.length})</h2></div>
             <table>
-              <thead><tr><th>Well</th><th>Sample · target</th><th>Cq</th><th>Efficiency</th><th>Tm (°C)</th><th>Amplicon</th><th>Well factor</th></tr></thead>
+              <thead><tr><th>Well</th><th>Sample · target</th><th>Cq</th><th>Efficiency</th><th>Tm (°C)</th><th>Amplicon</th>{sq && <th>Quantity</th>}<th>Well factor</th></tr></thead>
               <tbody>
                 {shown.map((i) => (
                   <tr key={i} className={hover === i ? "hov" : ""} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
                     <td>{WELLS[i]}</td><td>{named(i) || "–"}</td><td>{fmt(an.cq[i])}</td><td>{fmt(an.efficiency[i], 3)}</td>
                     <td>{fmt(an.tm[i], 1)}</td><td>{an.amplicon[i] ?? "–"}</td>
+                    {sq && <td title={layout[WELLS[i]]?.quantity !== undefined ? "assigned (standard)" : "from the standard curve"}>
+                      {layout[WELLS[i]]?.quantity !== undefined ? fmtQty(layout[WELLS[i]].quantity!) : Number.isNaN(sq[i]) ? "–" : fmtQty(sq[i])}</td>}
                     <td>{eff.wellFactors ? eff.wellFactors[i].toFixed(3) : "–"}</td>
                   </tr>
                 ))}

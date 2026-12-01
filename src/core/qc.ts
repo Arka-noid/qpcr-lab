@@ -16,6 +16,9 @@
 //                    target's other wells (other product, primer dimer)    warn
 //   efficiency       target (or, without a layout, melt-peak group) whose
 //                    mean efficiency lies outside effMin..effMax           warn
+//   std-r2           standard curve R^2 below stdMinR2                      warn
+//   std-efficiency   standard curve efficiency outside stdEffMin..stdEffMax warn
+//                    (CFX Maestro's "Std Curve R^2" and "Efficiency" rules)
 //
 // Excluded wells are left out of every statistic and rule.
 // Efficiency note: the per-well estimator reads ~0.05-0.1 low (see AGENTS.md),
@@ -24,6 +27,7 @@
 import { WELLS } from "./plate";
 import type { Layout, WellType } from "./layout";
 import type { Analysis } from "./analysis";
+import { standardCurves, type StandardCurve } from "./standards";
 
 export interface QcSettings {
   ntcMinCq: number;
@@ -33,6 +37,9 @@ export interface QcSettings {
   tmTolerance: number;
   effMin: number;
   effMax: number;
+  stdMinR2: number;
+  stdEffMin: number;
+  stdEffMax: number;
 }
 
 export const DEFAULT_QC: QcSettings = {
@@ -43,9 +50,12 @@ export const DEFAULT_QC: QcSettings = {
   tmTolerance: 1,
   effMin: 1.75,
   effMax: 2.15,
+  stdMinR2: 0.98,
+  stdEffMin: 1.9,
+  stdEffMax: 2.1,
 };
 
-export type QcRule = "ntc-amplified" | "no-amplification" | "late-cq" | "replicate-sd" | "outlier" | "tm-off" | "tm-expected" | "efficiency";
+export type QcRule = "ntc-amplified" | "no-amplification" | "late-cq" | "replicate-sd" | "outlier" | "tm-off" | "tm-expected" | "efficiency" | "std-r2" | "std-efficiency";
 
 export const QC_RULE_LABELS: Record<QcRule, string> = {
   "ntc-amplified": "Negative control amplified",
@@ -56,6 +66,8 @@ export const QC_RULE_LABELS: Record<QcRule, string> = {
   "tm-off": "Melt peak off target",
   "tm-expected": "Tm differs from library",
   "efficiency": "Efficiency out of range",
+  "std-r2": "Standard curve R² too low",
+  "std-efficiency": "Standard curve efficiency out of range",
 };
 
 export interface QcFlag {
@@ -98,6 +110,7 @@ export interface QcReport {
   replicates: ReplicateQc[];
   targets: TargetQc[];
   suggestedExclusions: string[];
+  standardCurves: StandardCurve[];
   counts: { fail: number; warn: number };
 }
 
@@ -227,10 +240,23 @@ export function qcReport(
     replicates.sort((a, b) => natural(a.target, b.target) || natural(a.sample, b.sample));
   }
 
+  // ---- standard curves
+  const curves = named ? standardCurves(an.cq, layout, exclude) : [];
+  for (const c of curves) {
+    if (!Number.isFinite(c.slope)) continue;
+    const wells = c.points.map((p) => p.well);
+    if (c.r2 < s.stdMinR2)
+      add({ rule: "std-r2", severity: "warn", wells, target: c.target, sample: "",
+        message: `${c.target}: standard curve R² ${c.r2.toFixed(3)} (< ${s.stdMinR2})` });
+    if (c.efficiency < s.stdEffMin || c.efficiency > s.stdEffMax)
+      add({ rule: "std-efficiency", severity: "warn", wells, target: c.target, sample: "",
+        message: `${c.target}: standard curve efficiency ${c.efficiencyPct.toFixed(1)} % (E = ${c.efficiency.toFixed(3)}) outside ${s.stdEffMin}–${s.stdEffMax}` });
+  }
+
   const byWell = new Map<string, QcFlag[]>();
   for (const f of flags) for (const w of f.wells) byWell.set(w, [...(byWell.get(w) ?? []), f]);
   return {
-    flags, byWell, replicates, targets, suggestedExclusions: suggested,
+    flags, byWell, replicates, targets, suggestedExclusions: suggested, standardCurves: curves,
     counts: { fail: flags.filter((f) => f.severity === "fail").length, warn: flags.filter((f) => f.severity === "warn").length },
   };
 }
