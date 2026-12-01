@@ -3,7 +3,7 @@
 A browser-based viewer and analysis tool for raw qPCR run files from Bio-Rad
 CFX384 instruments.
 
-**Open the app: https://arka-noid.github.io/qpcr-lab/**
+**[Open qPCR Lab](https://arka-noid.github.io/qpcr-lab/)** and choose **Open run files** or drop a `.zpcr` file onto the page.
 
 **Your data stays on your computer.** Run files are read and analysed inside
 your browser. The published page is built with a Content-Security-Policy that
