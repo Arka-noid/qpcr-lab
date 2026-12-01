@@ -1,24 +1,28 @@
 import { useMemo, useState } from "react";
 import {
   WELLS, combinePlates, conditionOf, standardCurves, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
-  type Analysis, type Assay, type ExpressionResult, type Layout, type PlateInput,
+  type Analysis, type Assay, type ExpressionResult, type Layout, type PlateInput, type Run,
 } from "../core";
 import { version } from "../../package.json";
-import { BarChart, BoxChart, ChartFrame, Clustergram, VolcanoChart, type ErrMode, type Scheme } from "./ExprCharts";
+import { BarChart, BoxChart, ChartFrame, Clustergram, PlateHeatMap, ScatterChart, VolcanoChart, type ErrMode, type Scheme } from "./ExprCharts";
 import { RefGeneSelector } from "./RefGeneSelector";
 import { downloadText } from "./storage";
+import { downloadRdml } from "./rdmlExport";
 
 const CTRL_GUESS = /ctrl|control|untreated|vehicle|mock|wt|baseline|dmso/i;
 const USABLE = new Set(["", "Unknown"]);
 
 type EffMode = "assume" | "measured" | "standard" | "library" | "custom";
-type ChartKind = "bar" | "box" | "volcano" | "cluster";
+type ChartKind = "bar" | "box" | "volcano" | "cluster" | "scatter" | "heatmap";
 
 export interface RunData {
   name: string;
   an: Analysis;
   layout: Layout;
   exclude: Set<string>; // wells excluded in the QC tab
+  run: Run;             // as analysed, for RDML export
+  manualThreshold: boolean;
+  method: string;       // baseline description
 }
 
 interface Props {
@@ -43,6 +47,9 @@ export function Expression({ runs, active, assays }: Props) {
   const [volcanoOnly, setVolcanoOnly] = useState("");
   const [clusterBy, setClusterBy] = useState<"both" | "targets" | "samples" | "none">("both");
   const [scheme, setScheme] = useState<Scheme>("red-green");
+  const [xSample, setXSample] = useState("");
+  const [ySample, setYSample] = useState("");
+  const [heatPlate, setHeatPlate] = useState("");
 
   const study = source === "study";
   const plates: PlateInput[] = useMemo(() => (study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur])
@@ -173,6 +180,13 @@ export function Expression({ runs, active, assays }: Props) {
   const testName = tTest === "student" ? "Student" : "Welch";
   const warnings = [...(combined?.warnings ?? []), ...(res?.warnings ?? [])];
   const others = conditions.filter((c) => c !== control);
+  const sampleList = [...new Set((res?.samples ?? []).filter((r) => Number.isFinite(r.log2Nrq)).map((r) => r.sample))].sort(natural);
+  const condOf = (smp: string) => res?.samples.find((r) => r.sample === smp)?.condition ?? "";
+  const xS = sampleList.includes(xSample) ? xSample : sampleList.find((x) => condOf(x) === control) ?? sampleList[0] ?? "";
+  const yS = sampleList.includes(ySample) ? ySample : sampleList.find((x) => condOf(x) !== condOf(xS)) ?? sampleList[1] ?? xS;
+  const plateNames = plates.map((p) => p.run);
+  const hp = plateNames.includes(heatPlate) ? heatPlate : plateNames[0];
+  const heatLayout = runs.find((r) => r.name === hp)?.layout ?? cur.layout;
 
   return (
     <div className="expr">
@@ -244,6 +258,12 @@ export function Expression({ runs, active, assays }: Props) {
             toCsv(study ? plates.map((p) => p.run).join(" + ") : cur.name, res, refsUsed, control, mode, effLabel, testName, calibrators))}>
             Export CSV
           </button>
+          <button title="RDML 1.3 with the plates in use, these reference genes and efficiencies" onClick={() => {
+            const use = study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur];
+            downloadRdml(dataName, use.map((r) => ({ name: r.name, run: r.run, an: r.an, layout: r.layout, exclude: r.exclude,
+              manualThreshold: r.manualThreshold, method: r.method })), { app: version, references: refsUsed,
+              efficiencies: mode === "assume" ? undefined : efficiencies });
+          }}>Export RDML</button>
         </div>
       </div>
 
@@ -260,7 +280,7 @@ export function Expression({ runs, active, assays }: Props) {
             <div className="card-head">
               <h2>Expression {scaleLabel} (normalised to {refsUsed.join(", ") || "–"})</h2>
               <nav className="seg" role="tablist">
-                {([["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["cluster", "Clustergram"]] as [ChartKind, string][]).map(([k, l]) => (
+                {([["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["scatter", "Scatter"], ["cluster", "Clustergram"], ["heatmap", "Heat map"]] as [ChartKind, string][]).map(([k, l]) => (
                   <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => setChart(k)}>{l}</button>
                 ))}
               </nav>
@@ -290,6 +310,29 @@ export function Expression({ runs, active, assays }: Props) {
                 <SchemeSelect scheme={scheme} setScheme={setScheme} />
               </>}>
                 {(ref) => !control ? <p className="hint">The volcano plot compares conditions with a control; choose one.</p> : <VolcanoChart res={res} control={control} fcThreshold={fc} pThreshold={pThr} scheme={scheme} svgRef={ref} only={volcanoOnly} />}
+              </ChartFrame>
+            )}
+            {chart === "scatter" && (
+              <ChartFrame name={`${dataName}_scatter`} controls={<>
+                <label>Control sample <select value={xS} onChange={(e) => setXSample(e.target.value)}>
+                  {sampleList.map((x) => <option key={x}>{x}</option>)}</select></label>
+                <label>Experimental sample <select value={yS} onChange={(e) => setYSample(e.target.value)}>
+                  {sampleList.map((x) => <option key={x}>{x}</option>)}</select></label>
+                <label>Fold change ≥ <input type="number" className="num-s" min={1} step={0.1} value={fc} onChange={(e) => setFc(Math.max(1, Number(e.target.value) || 1))} /></label>
+                <SchemeSelect scheme={scheme} setScheme={setScheme} />
+              </>}>
+                {(ref) => sampleList.length < 2 ? <p className="hint">Needs two samples with normalised expression.</p>
+                  : <ScatterChart res={res} xSample={xS} ySample={yS} fcThreshold={fc} scheme={scheme} svgRef={ref} />}
+              </ChartFrame>
+            )}
+            {chart === "heatmap" && (
+              <ChartFrame name={`${dataName}_heatmap_${hp}`} controls={<>
+                {plateNames.length > 1 && <label>Plate <select value={hp} onChange={(e) => setHeatPlate(e.target.value)}>
+                  {plateNames.map((x) => <option key={x}>{x}</option>)}</select></label>}
+                <SchemeSelect scheme={scheme} setScheme={setScheme} />
+                <span className="muted small">each well: its sample's expression for its target, {scaleLabel}</span>
+              </>}>
+                {(ref) => <PlateHeatMap res={res} layout={heatLayout} scheme={scheme} svgRef={ref} />}
               </ChartFrame>
             )}
             {chart === "cluster" && (

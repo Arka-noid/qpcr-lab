@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from "react";
-import { DEFAULT_QC, qcReport, startingQuantities, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { DEFAULT_QC, isLikelyReference, makeProject, mergeAssays, parseProject, projectToJson, sha256Hex, type ProjectRun, qcReport, startingQuantities, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
 import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
@@ -8,14 +8,17 @@ import { RunPicker } from "./RunPicker";
 import { CorrectionsDialog } from "./CorrectionsDialog";
 import { analyseRun, baselineText, DEFAULT_SETTINGS, type Analysed, type CorrectionSettings } from "./settings";
 import { QcView } from "./QcView";
+import { downloadRdml } from "./rdmlExport";
 import { StandardCurveCard } from "./StdCurve";
 import { fmtQty } from "./PlateEditor";
 import { cqColor } from "./colors";
 import { downloadCsv, summaryRows } from "./exportCsv";
-import { forgetAllLayouts, loadAssays, loadExcluded, loadLayout, saveAssays, saveExcluded, saveLayout } from "./storage";
+import { version } from "../../package.json";
+import { downloadText, forgetAllLayouts, loadAssays, loadExcluded, loadLayout, saveAssays, saveExcluded, saveLayout } from "./storage";
 
 interface Loaded extends Analysed {
   run: Run;          // as read from the file
+  sha256: string;    // fingerprint of the file, for project files
   layout: Layout;
   exclude: Set<string>;  // wells left out of QC statistics and gene expression
 }
@@ -28,6 +31,9 @@ export function App() {
   const [tab, setTab] = useState<Tab>("results");
   const [errors, setErrors] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [notices, setNotices] = useState<string[]>([]);
+  // runs of an opened project: applied now to open runs and later to matching files
+  const projectRuns = useRef(new Map<string, ProjectRun>());
   const [qc, setQc] = useState<QcSettings>(DEFAULT_QC);
   const [assays, setAssaysState] = useState<Assay[]>(loadAssays);
   const setAssays = (a: Assay[]) => { setAssaysState(a); saveAssays(a); };
@@ -36,17 +42,27 @@ export function App() {
 
   const addFiles = useCallback(async (files: FileList | File[]) => {
     const errs: string[] = [];
+    const notes: string[] = [];
     const loaded: Loaded[] = [];
-    for (const f of Array.from(files)) {
+    const list = Array.from(files);
+    const projects = list.filter((f) => /\.json$/i.test(f.name));
+    for (const f of list.filter((f) => !projects.includes(f))) {
       try {
         // The file is read here, in your browser. Nothing is sent anywhere.
-        const run = readZpcr(new Uint8Array(await f.arrayBuffer()), f.name);
-        loaded.push({ run, ...analyseRun(run, DEFAULT_SETTINGS), layout: loadLayout(run.name), exclude: loadExcluded(run.name) });
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const run = readZpcr(bytes, f.name);
+        const sha256 = await sha256Hex(bytes);
+        const pr = projectRuns.current.get(run.name);
+        if (pr?.sha256 && sha256 && pr.sha256 !== sha256)
+          notes.push(`${f.name} is not the same file the project was saved with (contents differ); its project settings were applied anyway.`);
+        loaded.push({ run, sha256, ...analyseRun(run, pr?.settings ?? DEFAULT_SETTINGS), layout: loadLayout(run.name), exclude: loadExcluded(run.name) });
       } catch (e) {
         errs.push(e instanceof Error ? e.message : `${f.name}: could not be read`);
       }
     }
+    for (const f of projects) await openProject(f);
     setErrors(errs);
+    if (notes.length || loaded.length) setNotices((n) => [...(projects.length ? n : []), ...notes]);
     if (loaded.length) {
       setRuns((prev) => {
         const names = new Set(loaded.map((l) => l.run.name));
@@ -56,6 +72,48 @@ export function App() {
       });
     }
   }, []);
+
+  const openProject = async (file: File) => {
+    let parsed;
+    try { parsed = parseProject(await file.text()); } catch (e) {
+      setErrors([`${file.name}: ${e instanceof Error ? e.message : "could not be read"}`]);
+      return;
+    }
+    const { project, warnings } = parsed;
+    const differs = project.runs.filter((r) => {
+      const saved = loadLayout(r.name);
+      return Object.keys(saved).length > 0 && JSON.stringify(saved) !== JSON.stringify(r.layout);
+    });
+    if (differs.length && !confirm(`${file.name} has plate layouts for ${differs.map((r) => r.name).join(", ")}, which already have a different layout in this browser. Replace them with the project's?`)) return;
+    for (const r of project.runs) {
+      saveLayout(r.name, r.layout);
+      saveExcluded(r.name, new Set(r.excluded));
+      projectRuns.current.set(r.name, r);
+    }
+    setQc(project.qc);
+    if (project.assays.length) setAssays(mergeAssays(loadAssays(), project.assays));
+    const notes = [...warnings];
+    setRuns((prev) => prev.map((l) => {
+      const r = projectRuns.current.get(l.run.name);
+      if (!r) return l;
+      if (r.sha256 && l.sha256 && r.sha256 !== l.sha256) notes.push(`${l.run.name}: the open file differs from the one the project was saved with.`);
+      return { ...l, ...analyseRun(l.run, r.settings), layout: r.layout, exclude: new Set(r.excluded) };
+    }));
+    const openNames = new Set(runsRef.current.map((l) => l.run.name));
+    const missing = project.runs.map((r) => r.name).filter((n) => !openNames.has(n));
+    notes.push(`Opened project ${file.name} (${project.runs.length} run${project.runs.length === 1 ? "" : "s"}, saved ${project.saved.slice(0, 10) || "?"}).`
+      + (missing.length ? ` Open these run files to see them with the project's settings: ${missing.join(", ")}.` : ""));
+    setNotices(notes);
+  };
+
+  const saveProject = () => {
+    const open = runs.map((l) => ({ name: l.run.name, sha256: l.sha256, layout: l.layout, excluded: [...l.exclude], settings: l.settings }));
+    const others = [...projectRuns.current.values()].filter((r) => !runs.some((l) => l.run.name === r.name));
+    const p = makeProject(version, [...open, ...others], qc, assays);
+    const name = runs.length === 1 ? runs[0].run.name : `qpcr-project_${p.saved.slice(0, 10)}`;
+    downloadText(`${name}.qpcr.json`, projectToJson(p), "application/json");
+    setNotices([`Saved ${name}.qpcr.json: ${p.runs.length} run(s) with layouts, exclusions and settings, QC rules and the assay library. The run files themselves are not included.`]);
+  };
 
   const setLayout = (i: number) => (layout: Layout) => {
     setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, layout } : r)));
@@ -80,6 +138,8 @@ export function App() {
   };
   const closeAll = () => { setErrors([]); setRuns([]); setActive(0); };
 
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
   const cur = runs[active];
   const report = useMemo(() => (cur ? qcReport(cur.an, cur.layout, qc, cur.exclude, expectedTm) : null), [cur, qc, expectedTm]);
 
@@ -100,18 +160,33 @@ export function App() {
           {cur ? "+ Add run files" : "Open run files"}
           <input type="file" accept=".zpcr" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
         </label>
+        <label className="button" title="Open a .qpcr.json project: plate layouts, exclusions, settings, QC rules, assay library">
+          Open project…
+          <input type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openProject(f); e.target.value = ""; }} />
+        </label>
+        <button onClick={saveProject} disabled={!runs.length && !projectRuns.current.size}
+          title="Save layouts, exclusions, correction settings, QC rules and the assay library as a file (the run files are not included)">
+          Save project
+        </button>
         <span className="privacy" title="The page is built without network access, so it cannot send your data anywhere.">
           🔒 Files are read in your browser. Nothing is uploaded.
         </span>
       </header>
 
+      {notices.length > 0 && (
+        <div className="notice" role="status">
+          {notices.map((n) => <div key={n}>{n}</div>)}
+          <button className="linklike" onClick={() => setNotices([])}>dismiss</button>
+        </div>
+      )}
       {errors.length > 0 && (
         <div className="errors" role="alert">{errors.map((e) => <div key={e}>{e}</div>)}</div>
       )}
 
       {!cur ? (
         <div className="empty-state">
-          <p><strong>Drop .zpcr run files anywhere on this page</strong>, or use “Open run files”.</p>
+          <p><strong>Drop .zpcr run files anywhere on this page</strong>, or use “Open run files”. A saved project
+            (.qpcr.json) can be dropped or opened too.</p>
           <p className="muted">
             Reads raw run files from Bio-Rad CFX384 instruments (single dye channel), applies the instrument's well
             factors, calls Cq, efficiency and melt peaks, and computes relative gene expression once wells are named.
@@ -140,7 +215,7 @@ export function App() {
             ))}
           </nav>
           {tab === "results" && (
-            <RunView key={cur.run.name} {...cur} report={report!} nRuns={runs.length}
+            <RunView key={cur.run.name} {...cur} report={report!} nRuns={runs.length} assays={assays}
               onSettings={(s) => setSettings(active, s)} onApplyAll={() => applySettingsToAll(cur.settings)} />
           )}
           {tab === "layout" && (
@@ -153,7 +228,8 @@ export function App() {
               setExclude={setExclude(active)} qc={qc} setQc={setQc} />
           )}
           {tab === "expression" && <Expression key={cur.run.name} active={active} assays={assays}
-            runs={runs.map((r) => ({ name: r.run.name, an: r.an, layout: r.layout, exclude: r.exclude }))} />}
+            runs={runs.map((r) => ({ name: r.run.name, an: r.an, layout: r.layout, exclude: r.exclude, run: r.eff,
+              manualThreshold: r.settings.threshold !== null, method: baselineText(r.settings.baseline) }))} />}
         </main>
       )}
     </div>
@@ -166,12 +242,13 @@ type MeltData = "deriv" | "fl";
 
 interface RunViewProps extends Loaded {
   report: QcReport;
+  assays: Assay[];
   nRuns: number;
   onSettings: (s: CorrectionSettings) => void;
   onApplyAll: () => void;
 }
 
-function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSettings, onApplyAll }: RunViewProps) {
+function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSettings, onApplyAll, assays }: RunViewProps) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [hover, setHover] = useState<number | null>(null);
   const [logY, setLogY] = useState(false);
@@ -225,6 +302,13 @@ function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSet
         <span className="stats-actions">
           <button onClick={() => setDialog(true)}>⚙ Corrections…</button>
           <button onClick={() => downloadCsv(`${run.name}_summary.csv`, summaryRows(eff, an, layout, settings, exclude, report))}>Export CSV</button>
+          <button title="RDML 1.3: open qPCR format (curves, Cq, samples, targets) read by other analysis tools" onClick={() => {
+            const targets = [...new Set(Object.values(layout).map((d) => d.target).filter(Boolean))];
+            const lib = new Map(assays.map((a) => [a.name.toLowerCase(), a]));
+            const references = targets.filter((t) => lib.get(t.toLowerCase())?.reference ?? isLikelyReference(t));
+            downloadRdml(run.name, [{ name: run.name, run: eff, an, layout, exclude, manualThreshold: settings.threshold !== null,
+              method: baselineText(settings.baseline) }], { app: version, references });
+          }}>Export RDML</button>
         </span>
       </div>
       {eff.warnings.map((w) => <div key={w} className="warning">{w}</div>)}

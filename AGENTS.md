@@ -42,7 +42,9 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
     BH, ptukey/Tukey HSD, Shapiro-Wilk AS R94, t CIs; checked against SciPy); `study.ts`
     multi-plate pooling + inter-run calibration; `refgenes.ts` geNorm M / CV / pairwise V;
     `cluster.ts` hierarchical clustering + box-plot stats; `standards.ts` standard curves
-    (Cq vs log10 quantity per target; slope, intercept, R², E; quantities of other wells); `qc.ts` replicate statistics and
+    (Cq vs log10 quantity per target; slope, intercept, R², E; quantities of other wells);
+    `project.ts` project files (save/open, cleaned on read, SHA-256 of run files); `rdml.ts`
+    RDML 1.3 export (zip with rdml_data.xml); `qc.ts` replicate statistics and
     QC rules (TypeScript only, like expression); `suggest.ts` naming helpers (plate-structure
     detection from melt peaks, assay library matching/learning/CSV, reference-gene list;
     TypeScript only); `numeric.ts` NumPy/pandas-exact helpers
@@ -52,8 +54,9 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   through `analyseRun`), `CorrectionsDialog.tsx`, `QcView.tsx` (QC tab, rules dialog, well
   exclusion), `PlateEditor.tsx` (name suggestions, Tm hint), `StructureCard.tsx` ("suggest
   layout from the data"), `AssayLibraryDialog.tsx`, `Expression.tsx` (single run or gene study,
-  charts, ANOVA), `ExprCharts.tsx` (bar, box, volcano, clustergram), `RefGeneSelector.tsx`,
-  `chartExport.ts` (SVG / PNG at any scale, in the browser), `StdCurve.tsx` (standard
+  charts, ANOVA), `ExprCharts.tsx` (bar, box, volcano, scatter,
+  clustergram, plate heat map), `RefGeneSelector.tsx`,
+  `chartExport.ts` (SVG / PNG at any scale, in the browser), `rdmlExport.ts`, `StdCurve.tsx` (standard
   curve card in Results), `CurveChart.tsx` (canvas, no chart
   library; hover, click-select, box zoom, draggable threshold), `PlateMap.tsx`, `storage.ts`
   (layouts, excluded wells and the assay library in localStorage only, all access try/catch;
@@ -121,6 +124,17 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 - **Scaling** (Maestro's options): control = 1, or highest / lowest / geometric-mean sample
   = 1 per target when there is no control (control condition "(no control)"); the shift does
   not change t-tests, ANOVA or Tukey; without a control there are no p-values vs control.
+- **Project files** (`*.qpcr.json`, format `qpcr-lab-project` v1): per run name + SHA-256
+  of the .zpcr, layout, excluded wells, correction settings; QC rules; assay library. No raw
+  data. Opening writes layouts/exclusions to localStorage (asks before replacing a different
+  saved layout), applies settings to open runs and to matching files opened later, warns
+  when a file's hash differs. Expression-tab choices (references, control, charts) are not
+  saved yet. Every field is validated on read (`parseProject`); bump the version on change.
+- **RDML**: v1.3, validated with the RDML consortium's `rdmlpython` (schema bundled there):
+  `uv run --with rdmlpython python -c "import rdmlpython as r; print(r.Rdml().validate(filename='x.rdml'))"`.
+  Fluorescence exported after well factors, before baseline subtraction; only named wells
+  (all wells if the plate has no layout); standards become samples "<name> <quantity>"
+  with unit "other"; condition as a sample annotation.
 - **Reference gene rating**: Maestro's Ideal/Acceptable/Unstable has no published cut-offs;
   we use M < 0.5 & CV < 0.25 (ideal), M < 1 & CV < 0.5 (acceptable) from Hellemans 2007.
 
@@ -135,11 +149,11 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
    guide's Results export columns are listed in docs/maestro-reference.md.
 3. Better efficiency estimator (model-based, e.g. logistic/5PL fit over the whole curve),
    validated on synthetic curves and a dilution series.
-4. Still missing from Maestro's feature list (see docs/maestro-reference.md): scatter plot
-   and plate heat map in Gene expression, Regression Cq mode and drift correction (the
-   guide does not describe their algorithms; any version would be our own and needs the
-   Python reference + parity), RDML export, reports. Standard curves are not yet used to
-   report absolute quantities in Gene expression.
+4. Still missing from Maestro's feature list (see docs/maestro-reference.md): Regression Cq
+   mode and drift correction (the guide does not describe their algorithms; any version would
+   be our own and needs the Python reference + parity), printable reports, RDML import.
+   Standard curves are not yet used to report absolute quantities in Gene expression; project
+   files do not yet keep the Gene expression choices.
 5. Wider instrument support (96-well, multi-dye) — only with real example files.
 6. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
 

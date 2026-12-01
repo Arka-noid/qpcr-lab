@@ -287,3 +287,92 @@ function Dendro({ tree, order, orient, x0, y0, span, depth }: {
   walk(tree);
   return <path d={paths.join(" ")} className="dendro" />;
 }
+
+// ------------------------------------------------------------------ scatter (control sample vs experimental sample)
+
+export function ScatterChart({ res, xSample, ySample, fcThreshold, scheme, svgRef }: {
+  res: ExpressionResult; xSample: string; ySample: string; fcThreshold: number; scheme: Scheme;
+  svgRef: React.RefObject<SVGSVGElement | null>;
+}) {
+  const val = (s: string, t: string) => res.samples.find((r) => r.sample === s && r.target === t)?.log2Nrq ?? NaN;
+  const pts = res.targets.map((t) => ({ t, x: val(xSample, t), y: val(ySample, t) })).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  const lfc = Math.log2(fcThreshold);
+  const all = pts.flatMap((p) => [p.x, p.y]);
+  let lo = Math.min(-1, ...all), hi = Math.max(1, ...all);
+  const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+  const W = 420, H = 400, L = 50, B = 40, T = 10, R = 14;
+  const x = (v: number) => L + ((v - lo) / (hi - lo)) * (W - L - R), y = (v: number) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  const down = scheme === "red-blue" ? "#2563eb" : "#2f9e44";
+  return (
+    <svg ref={svgRef} width={W} height={H} role="img" aria-label="Scatter plot of normalised expression, experimental vs control sample" className="foldchart">
+      {niceTicks(lo, hi).map((t) => (
+        <g key={t}>
+          <line x1={x(t)} x2={x(t)} y1={T} y2={H - B} className="gridline" /><text x={x(t)} y={H - B + 14} textAnchor="middle" className="axis">{t}</text>
+          <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} className="gridline" /><text x={L - 6} y={y(t) + 4} textAnchor="end" className="axis">{t}</text>
+        </g>
+      ))}
+      <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" className="axis">log2 expression, {xSample}</text>
+      <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" className="axis">log2 expression, {ySample}</text>
+      <line x1={x(lo)} y1={y(lo)} x2={x(hi)} y2={y(hi)} className="zero" />
+      <line x1={x(lo)} y1={y(lo + lfc)} x2={x(hi - lfc)} y2={y(hi)} className="threshold" />
+      <line x1={x(lo + lfc)} y1={y(lo)} x2={x(hi)} y2={y(hi - lfc)} className="threshold" />
+      {pts.map((p) => {
+        const d = p.y - p.x, col = d >= lfc ? "#d92d20" : d <= -lfc ? down : undefined;
+        return (
+          <g key={p.t}>
+            <circle cx={x(p.x)} cy={y(p.y)} r={5} fill={col} className={col ? "vpt sig" : "vpt"}>
+              <title>{`${p.t}: ${ySample} vs ${xSample} fold ${(2 ** d).toFixed(2)}`}</title>
+            </circle>
+            <text x={x(p.x) + 7} y={y(p.y) + 4} className="label small-label">{p.t}</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+// ------------------------------------------------------------------ plate heat map
+
+const PLATE_ROWS = "ABCDEFGHIJKLMNOP";
+
+export function PlateHeatMap({ res, layout, scheme, svgRef }: {
+  res: ExpressionResult; layout: Record<string, { sample: string; target: string; type: string }>; scheme: Scheme;
+  svgRef: React.RefObject<SVGSVGElement | null>;
+}) {
+  const value = new Map(res.samples.map((s) => [`${s.sample}\u0000${s.target}`, s.log2Nrq]));
+  const vmax = Math.max(1, ...res.samples.map((s) => Math.abs(s.log2Nrq)).filter(Number.isFinite));
+  const cell = 24, L = 22, T = 18, W = L + 24 * cell + 10, H = T + 16 * cell + 34;
+  const color = (v: number) => {
+    const t = Math.min(1, Math.abs(v) / vmax);
+    const [r, g, b] = v >= 0 ? [255, 40, 40] : scheme === "red-blue" ? [50, 110, 255] : [40, 220, 70];
+    return `rgb(${Math.round(r * t)},${Math.round(g * t)},${Math.round(b * t)})`;
+  };
+  return (
+    <svg ref={svgRef} width={W} height={H} role="img" aria-label="Plate heat map of fold change by well" className="foldchart">
+      {Array.from({ length: 24 }, (_, c) => <text key={c} x={L + c * cell + cell / 2} y={T - 5} textAnchor="middle" className="axis">{c + 1}</text>)}
+      {PLATE_ROWS.split("").map((r, ri) => (
+        <g key={r}>
+          <text x={L - 6} y={T + ri * cell + cell / 2 + 4} textAnchor="end" className="axis">{r}</text>
+          {Array.from({ length: 24 }, (_, c) => {
+            const w = `${r}${c + 1}`, d = layout[w];
+            const v = d ? value.get(`${d.sample}\u0000${d.target}`) : undefined;
+            const x0 = L + c * cell, y0 = T + ri * cell;
+            if (!d) return <rect key={w} x={x0} y={y0} width={cell - 2} height={cell - 2} rx={3} className="hm-empty" />;
+            const ok = v !== undefined && Number.isFinite(v);
+            return (
+              <g key={w}>
+                <rect x={x0} y={y0} width={cell - 2} height={cell - 2} rx={3} fill={ok ? color(v!) : "#000"} />
+                {!ok && <path d={`M${x0 + 6} ${y0 + 6} L${x0 + cell - 8} ${y0 + cell - 8} M${x0 + cell - 8} ${y0 + 6} L${x0 + 6} ${y0 + cell - 8}`} stroke="#fff" strokeWidth={1.2} />}
+                <title>{`${w} · ${d.sample || "–"} · ${d.target || "–"}: ${ok ? `fold ${(2 ** v!).toFixed(2)}` : "no value (reference gene, control type or missing data)"}`}</title>
+              </g>
+            );
+          })}
+        </g>
+      ))}
+      <g transform={`translate(${L} ${H - 12})`}>
+        {[-1, -0.5, 0, 0.5, 1].map((fr, k) => <rect key={k} x={k * 22} y={-10} width={22} height={10} fill={color(fr * vmax)} />)}
+        <text x={118} y={-1} className="axis">log2 fold, −{vmax.toFixed(1)} … +{vmax.toFixed(1)} · X = no value · grey = not named</text>
+      </g>
+    </svg>
+  );
+}
