@@ -45,6 +45,7 @@ export interface ApplyFields {
 
 export interface NumberingOptions {
   replicates: number;     // wells per number
+  groupSamples?: boolean;   // assign one numbered sample per contiguous replicate group
   start: number;          // first number
   order: "row" | "col";   // fill across rows or down columns
 }
@@ -70,17 +71,34 @@ export function applyToWells(
   const out: Layout = { ...layout };
   const list = orderWells(wells, num.order);
   const reps = Math.max(1, Math.floor(num.replicates) || 1);
+  let group = num.start - 1;
+  let groupSize = 0;
+  let previousLine = -1, previousPosition = -2;
   list.forEach((w, i) => {
     const d = { ...(out[w] ?? emptyWell()) };
-    const n = String(num.start + Math.floor(i / reps));
-    if (f.sample) d.sample = f.sample.replace(/#/g, n);
+    let n = String(num.start + Math.floor(i / reps));
+    if (num.groupSamples) {
+      const [row, col] = rowCol(w);
+      const line = num.order === "col" ? col : row;
+      const position = num.order === "col" ? row : col;
+      if (line !== previousLine || position !== previousPosition + 1 || groupSize === reps) {
+        group++;
+        groupSize = 0;
+      }
+      groupSize++;
+      previousLine = line;
+      previousPosition = position;
+      n = String(group);
+      const sample = f.sample?.trim() || "Sample";
+      d.sample = sample.includes("#") ? sample.replace(/#/g, n) : `${sample} ${n}`;
+    } else if (f.sample) d.sample = f.sample.replace(/#/g, n);
     if (f.target) d.target = f.target;
     if (f.type) d.type = f.type;
     if (f.condition) d.condition = f.condition.replace(/#/g, n);
     out[w] = d;
   });
   const numbered = (f.sample ?? "").includes("#") || (f.condition ?? "").includes("#");
-  return { layout: out, next: numbered ? num.start + Math.ceil(list.length / reps) : num.start };
+  return { layout: out, next: num.groupSamples && list.length ? group + 1 : numbered ? num.start + Math.ceil(list.length / reps) : num.start };
 }
 
 export interface DilutionOptions {

@@ -27,6 +27,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
   const [hover, setHover] = useState<number | null>(null);
   const [f, setF] = useState({ sample: "", target: "", condition: "", type: "" as WellType });
   const [num, setNum] = useState({ replicates: 3, start: 1, order: "row" as "row" | "col" });
+  const [groupSamples, setGroupSamples] = useState(false);
   const [pasteField, setPasteField] = useState<"sample" | "target" | "condition">("sample");
   const [msg, setMsg] = useState("");
   const [dil, setDil] = useState({ start: "1e5", factor: "10", replicates: "3" });
@@ -43,15 +44,16 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
 
   const apply = () => {
     if (!sel.size || (!f.sample && !f.target && !f.condition && !f.type)) return;
-    const r = applyToWells(layout, selWells(), f, num);
+    const r = applyToWells(layout, selWells(), f, { ...num, groupSamples: groupSamples && !!f.target });
     change(r.layout);
-    if (r.next !== num.start) setNum({ ...num, start: r.next });
+    if (!groupSamples && r.next !== num.start) setNum({ ...num, start: r.next });
   };
   const clear = () => { if (sel.size) change(clearWells(layout, selWells())); };
 
   // show the shared value of the selection in the form (blank when mixed)
   const select = (s: Set<number>) => {
     setSel(s);
+    setGroupSamples(false);
     const ws = [...s].map((i) => layout[WELLS[i]]);
     const shared = (k: "sample" | "target" | "condition" | "type") => {
       const v = new Set(ws.map((d) => d?.[k] ?? ""));
@@ -179,17 +181,20 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
                   <option value="">(keep)</option>
                   {WELL_TYPES.map((t) => <option key={t}>{t}</option>)}
                 </select></label>
-              <label>Replicates per #
-                <input type="number" min={1} value={num.replicates} onChange={(e) => setNum({ ...num, replicates: Number(e.target.value) })} /></label>
+              <label>Replicates per sample
+                <input type="number" min={1} value={num.replicates} onChange={(e) => { setNum({ ...num, replicates: Number(e.target.value) }); setGroupSamples(!!f.target); }} /></label>
             </div>
             <div className="row2">
-              <label># starts at
+              <label>Start number
                 <input type="number" value={num.start} onChange={(e) => setNum({ ...num, start: Number(e.target.value) })} /></label>
-              <label># fill order
-                <select value={num.order} onChange={(e) => setNum({ ...num, order: e.target.value as "row" | "col" })}>
+              <label>Fill order
+                <select value={num.order} onChange={(e) => { setNum({ ...num, order: e.target.value as "row" | "col" }); setGroupSamples(!!f.target); }}>
                   <option value="row">Across rows</option><option value="col">Down columns</option>
                 </select></label>
             </div>
+            {f.target && <label><input type="checkbox" checked={groupSamples}
+              onChange={(e) => setGroupSamples(e.target.checked)} /> Assign one numbered sample per replicate group</label>}
+            {groupSamples && f.target && <p className="hint">Apply replaces sample names in the selected wells. Leave Sample blank to use Sample {num.start}, Sample {num.start + 1}, …</p>}
             <div className="btns">
               <button type="submit" className="primary">Apply</button>
               <button type="button" onClick={clear}>Clear wells</button>
@@ -213,7 +218,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
               <label>Replicates per level
                 <input type="number" min={1} value={dil.replicates} onChange={(e) => setDil({ ...dil, replicates: e.target.value })} /></label>
               <label>Fill order
-                <select value={num.order} onChange={(e) => setNum({ ...num, order: e.target.value as "row" | "col" })}>
+                <select value={num.order} onChange={(e) => { setNum({ ...num, order: e.target.value as "row" | "col" }); setGroupSamples(!!f.target); }}>
                   <option value="row">Across rows</option><option value="col">Down columns</option>
                 </select></label>
             </div>

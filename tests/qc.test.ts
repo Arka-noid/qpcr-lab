@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyse, qcReport, readZpcr, wellIndex, N_WELLS, type Analysis, type Layout, type WellType } from "../src/core";
+import { applyToWells, analyse, qcReport, readZpcr, wellIndex, N_WELLS, type Analysis, type Layout, type WellType } from "../src/core";
 import { buildZpcr, type SynthWell } from "./synthetic";
 
 // Two targets in triplicate: "T80" (Tm 80) for samples S1-S3 in rows A-C, cols 1-3,
@@ -41,6 +41,18 @@ function tweak(an: Analysis, cq: Record<string, number> = {}, tm: Record<string,
 }
 
 describe("qcReport", () => {
+  it("regroups a target from horizontal triplicates into vertical pairs without a sample template", () => {
+    const original = layout();
+    original.B1.condition = "treated";
+    const wells = ["A1", "A2", "A3", "B1", "B2", "B3", "C1"];
+    const result = applyToWells(original, wells, { target: "T80" },
+      { replicates: 2, start: 1, order: "col", groupSamples: true });
+    const groups = qcReport(base, result.layout).replicates.filter(g => g.sample.startsWith("Sample "));
+    expect(groups.map(g => g.wells)).toEqual([["A1", "B1"], ["C1"], ["A2", "B2"], ["A3", "B3"]]);
+    expect(result.layout.B1.condition).toBe("treated");
+    expect(result.layout.A4).toEqual(original.A4);
+  });
+
   it("passes a clean plate", () => {
     const r = qcReport(base, layout());
     expect(r.flags.filter((f) => f.rule !== "efficiency")).toEqual([]);
