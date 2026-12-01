@@ -42,7 +42,8 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
     BH, ptukey/Tukey HSD, Shapiro-Wilk AS R94, t CIs; checked against SciPy); `study.ts`
     multi-plate pooling + inter-run calibration; `refgenes.ts` geNorm M / CV / pairwise V;
     `cluster.ts` hierarchical clustering + box-plot stats; `standards.ts` standard curves
-    (Cq vs log10 quantity per target; slope, intercept, R², E; quantities of other wells);
+    (Cq vs log10 quantity per target; slope, intercept, R², E; quantities of other wells; `sampleQuantities`
+    per sample/condition, normalised to reference genes);
     `project.ts` project files (save/open, cleaned on read, SHA-256 of run files); `rdml.ts`
     RDML 1.3 export (zip with rdml_data.xml); `qc.ts` replicate statistics and
     QC rules (TypeScript only, like expression); `suggest.ts` naming helpers (plate-structure
@@ -120,7 +121,13 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   column `quantity`, Maestro's "Starting Quantity (SQ)" on import; the editor's dilution-series
   tool sets type + quantities). Fit on individual wells, needs ≥ 3 wells on ≥ 2 levels.
   E = 10^(−1/slope). QC rules `std-r2` (R² < 0.98) and `std-efficiency` (E outside 1.9–2.1);
-  Maestro's own defaults are only in a screenshot. Gene expression can use the curve's E.
+  Maestro's own defaults are only in a screenshot. Gene expression can use the curve's E and
+  shows absolute quantities (`sampleQuantities`): each well read off its own plate's curve (no
+  inter-run calibration; a plate without a curve for a target gives no quantity, with a
+  warning), SQ mean/SD per sample over its wells (Maestro's columns), conditions as geometric
+  means, normalised = quantity / geometric mean of the sample's reference quantities (only
+  when every reference has a curve), wells outside the standards' Cq range flagged as
+  extrapolated. Also in the expression CSV.
 - **Scaling** (Maestro's options): control = 1, or highest / lowest / geometric-mean sample
   = 1 per target when there is no control (control condition "(no control)"); the shift does
   not change t-tests, ANOVA or Tukey; without a control there are no p-values vs control.
@@ -156,7 +163,6 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 4. Still missing from Maestro's feature list (see docs/maestro-reference.md): Regression Cq
    mode and drift correction (the guide does not describe their algorithms; any version would
    be our own and needs the Python reference + parity), printable reports, RDML import.
-   Standard curves are not yet used to report absolute quantities in Gene expression.
 5. Wider instrument support (96-well, multi-dye) — only with real example files.
 6. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
 

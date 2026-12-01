@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import {
-  WELLS, combinePlates, conditionOf, standardCurves, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
+  WELLS, combinePlates, conditionOf, sampleQuantities, standardCurves, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
   type Analysis, type Assay, type ChartKind, type EfficiencyMode, type ExpressionChoices, type ExpressionResult, type Layout,
-  type PlateInput, type Run,
+  type PlateInput, type QuantityResult, type Run,
 } from "../core";
+import { fmtQty } from "./PlateEditor";
 import { version } from "../../package.json";
 import { BarChart, BoxChart, ChartFrame, Clustergram, PlateHeatMap, ScatterChart, VolcanoChart, type ErrMode, type Scheme } from "./ExprCharts";
 import { RefGeneSelector } from "./RefGeneSelector";
@@ -103,6 +104,12 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
     return parseCustom(custom);
   }, [mode, measured, fromCurves, custom, JSON.stringify(libEff)]);
 
+  // absolute quantities: each plate's wells read off that plate's own standard curves
+  const quant = useMemo(() => {
+    const src = study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur];
+    return sampleQuantities(src.map((r) => ({ run: r.name, cq: r.an.cq, layout: r.layout, exclude: r.exclude })), refsUsed);
+  }, [study, runs, studyRuns, cur, refsUsed.join("|")]);
+
   const res: ExpressionResult | null = useMemo(() => {
     if (!targets.length) return null;
     const scaling = !control && scaleTo === "control" ? "average" : scaleTo;
@@ -177,7 +184,7 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
   const fmtP = (p: number) => (Number.isNaN(p) ? "–" : p < 0.001 ? "<0.001" : p.toFixed(3));
   const effLabel = (t: string) => (efficiencies[t] ?? 2).toFixed(2);
   const testName = tTest === "student" ? "Student" : "Welch";
-  const warnings = [...(combined?.warnings ?? []), ...(res?.warnings ?? [])];
+  const warnings = [...(combined?.warnings ?? []), ...(res?.warnings ?? []), ...quant.warnings];
   const others = conditions.filter((c) => c !== control);
   const volcanoOnly = others.includes(ch.volcanoCondition) ? ch.volcanoCondition : "";
   const sampleList = [...new Set((res?.samples ?? []).filter((r) => Number.isFinite(r.log2Nrq)).map((r) => r.sample))].sort(natural);
@@ -258,7 +265,7 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
         </div>
         <div className="export">
           <button disabled={!res?.samples.length} onClick={() => res && downloadText(`${dataName}_expression.csv`,
-            toCsv(study ? plates.map((p) => p.run).join(" + ") : cur.name, res, refsUsed, control, mode, effLabel, testName, calibrators))}>
+            toCsv(study ? plates.map((p) => p.run).join(" + ") : cur.name, res, refsUsed, control, mode, effLabel, testName, calibrators, quant))}>
             Export CSV
           </button>
           <button title="RDML 1.3 with the plates in use, these reference genes and efficiencies" onClick={() => {
@@ -403,6 +410,8 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
         </>
       )}
 
+      {quant.samples.some((x) => x.n > 0) && <QuantityCard q={quant} refs={refsUsed} study={study} />}
+
       {res && targets.length >= 2 && (
         <RefGeneSelector key={study ? "study" : cur.name} records={records} targets={targets} refs={refsUsed} setRefs={setRefs}
           efficiencies={efficiencies} exclude={exclude} />
@@ -445,6 +454,43 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
   );
 }
 
+function QuantityCard({ q, refs, study }: { q: QuantityResult; refs: string[]; study: boolean }) {
+  const qty = (v: number) => (Number.isFinite(v) ? fmtQty(v) : "–");
+  const norm = refs.length > 0 && q.samples.some((s) => Number.isFinite(s.normalised));
+  const note = (s: QuantityResult["samples"][number]) => [
+    s.nNoCq ? `${s.nNoCq} no Cq` : "", s.nNoCurve ? `${s.nNoCurve} no curve on its plate` : "", s.extrapolated ? `${s.extrapolated} extrapolated` : "",
+  ].filter(Boolean).join(", ");
+  return (
+    <div className="card">
+      <h2>Quantities from standard curves ({q.targets.join(", ")})</h2>
+      <table>
+        <thead><tr><th>Target</th><th>Condition</th><th>n</th><th title="Geometric mean of the samples' quantities">Quantity</th>
+          <th title="SD of the samples' log10 quantities">SD (log10)</th>{norm && <th>Normalised to {refs.join(", ")}</th>}</tr></thead>
+        <tbody>{q.conditions.map((c) => (
+          <tr key={c.target + c.condition}><td>{c.target}</td><td>{c.condition}</td><td>{c.n}</td><td><b>{qty(c.geoMean)}</b></td>
+            <td>{Number.isFinite(c.sdLog10) ? c.sdLog10.toFixed(3) : "–"}</td>{norm && <td>{qty(c.normalised)}</td>}</tr>
+        ))}</tbody>
+      </table>
+      <details>
+        <summary className="small">By sample ({q.samples.length})</summary>
+        <table className="small-table">
+          <thead><tr><th>Sample</th><th>Condition</th><th>Target</th><th>SQ mean</th><th>SQ SD</th><th>Wells</th>{norm && <th>Normalised</th>}<th></th></tr></thead>
+          <tbody>{q.samples.map((s) => (
+            <tr key={s.sample + s.target} className={s.extrapolated ? "hi" : ""}>
+              <td>{s.sample}</td><td>{s.condition}</td><td>{s.target}</td><td>{qty(s.mean)}</td><td>{qty(s.sd)}</td>
+              <td title={s.wells.join(" ")}>{s.n}</td>{norm && <td>{qty(s.normalised)}</td>}<td className="muted">{note(s)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </details>
+      <p className="hint">Quantities are in the units of the standards. Each well is read off its own plate's curve
+        {study ? " (no inter-run calibration: the curves already place each plate)" : ""}; SQ mean and SD are over a sample's wells, as in
+        CFX Maestro. Conditions average samples geometrically.{norm ? " Normalised = quantity / geometric mean of the sample's reference-gene quantities." : ""}
+        {" "}Rows with wells outside the standards' Cq range (extrapolated) are highlighted.</p>
+    </div>
+  );
+}
+
 function SchemeSelect({ scheme, setScheme }: { scheme: Scheme; setScheme: (s: Scheme) => void }) {
   return (
     <label>Colours <select value={scheme} onChange={(e) => setScheme(e.target.value as Scheme)}>
@@ -453,9 +499,10 @@ function SchemeSelect({ scheme, setScheme }: { scheme: Scheme; setScheme: (s: Sc
 }
 
 function toCsv(run: string, res: ExpressionResult, refs: string[], control: string, mode: string,
-  eff: (t: string) => string, test: string, calibrators: string[]): string {
+  eff: (t: string) => string, test: string, calibrators: string[], quant: QuantityResult): string {
   const esc = (s: string | number) => { const v = String(s); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
   const n = (v: number, d = 4) => (Number.isFinite(v) ? v.toFixed(d) : "");
+  const g = (v: number) => (Number.isFinite(v) ? v.toPrecision(6) : "");
   const lines = [
     `# qpcr-lab,${version}`, `# data,${esc(run)}`, `# references,${esc(refs.join("; "))}`, `# control,${esc(control)}`,
     `# efficiency,${mode}`, `# t_test,${test}`, ...(calibrators.length ? [`# inter_run_calibrators,${esc(calibrators.join("; "))}`] : []), "",
@@ -470,6 +517,13 @@ function toCsv(run: string, res: ExpressionResult, refs: string[], control: stri
       [a.target, "all", a.df1, a.df2, n(a.F), n(a.pValue, 6), n(a.pBH, 6), "", "", "", ""].map(esc).join(","),
       ...a.tukey.map((t) => [a.target, `${t.a} vs ${t.b}`, "", "", "", "", "", n(2 ** t.diffLog2), n(2 ** t.lo), n(2 ** t.hi), n(t.p, 6)].map(esc).join(",")),
     ]),
+    ...(quant.samples.some((s) => s.n > 0) ? [
+      "",
+      "quantity_level,target,condition,sample,n,quantity,sd,log10_sd,normalised,note",
+      ...quant.conditions.map((c) => ["condition", c.target, c.condition, "", c.n, g(c.geoMean), "", n(c.sdLog10), g(c.normalised), "geometric mean of samples"].map(esc).join(",")),
+      ...quant.samples.map((s) => ["sample", s.target, s.condition, s.sample, s.n, g(s.mean), g(s.sd), "", g(s.normalised),
+        [s.nNoCq ? `${s.nNoCq} no Cq` : "", s.nNoCurve ? `${s.nNoCurve} no curve` : "", s.extrapolated ? `${s.extrapolated} extrapolated` : ""].filter(Boolean).join("; ")].map(esc).join(",")),
+    ] : []),
   ];
   return lines.join("\n") + "\n";
 }
