@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ANALYSIS, DEFAULT_QC, makeProject, parseProject, projectToJson, sha256Hex, type ProjectRun } from "../src/core";
+import { DEFAULT_ANALYSIS, DEFAULT_EXPRESSION, DEFAULT_QC, makeProject, parseProject, projectToJson, sha256Hex, type ProjectRun } from "../src/core";
 
 const run: ProjectRun = {
   name: "run1", sha256: "a".repeat(64),
@@ -10,7 +10,12 @@ const run: ProjectRun = {
 
 describe("project files", () => {
   it("round-trip through JSON", () => {
-    const p = makeProject("0.1.0", [run], { ...DEFAULT_QC, lateCq: 33 }, [{ name: "GAPDH", tm: 82.4, efficiency: 1.95, reference: true }], new Date("2026-12-01T10:00:00Z"));
+    const expression = { ...DEFAULT_EXPRESSION, source: "study" as const, studyRuns: ["run1", "run2"], calibrators: [], references: ["GAPDH"],
+      control: "", scaleTo: "average" as const, tTest: "student" as const, efficiency: "custom" as const, customEfficiencies: { GAPDH: 1.93 },
+      chart: "volcano" as const, errorBars: "ci" as const, errorMultiple: 2, foldThreshold: 1.5, pThreshold: 0.01, volcanoCondition: "treated",
+      clusterBy: "samples" as const, colours: "red-blue" as const, scatterX: "S1", scatterY: "S2", heatPlate: "run2" };
+    const p = makeProject("0.1.0", [run], { ...DEFAULT_QC, lateCq: 33 }, [{ name: "GAPDH", tm: 82.4, efficiency: 1.95, reference: true }],
+      expression, new Date("2026-12-01T10:00:00Z"));
     const { project, warnings } = parseProject(projectToJson(p));
     expect(warnings).toEqual([]);
     expect(project).toEqual(p);
@@ -42,6 +47,26 @@ describe("project files", () => {
     expect(project.qc.maxReplicateSd).toBe(0.2);
     expect("extra" in project.qc).toBe(false);
     expect(project.assays).toEqual([{ name: "X", tm: null, efficiency: null, reference: false }]);
+  });
+
+  it("opens version 1 files (no Gene expression choices) with the defaults", () => {
+    const { project, warnings } = parseProject(JSON.stringify({ format: "qpcr-lab-project", version: 1, runs: [run] }));
+    expect(warnings).toEqual([]);
+    expect(project.expression).toEqual(DEFAULT_EXPRESSION);
+    expect(project.runs[0]).toEqual(run);
+  });
+
+  it("cleans malformed Gene expression choices", () => {
+    const text = JSON.stringify({ format: "qpcr-lab-project", version: 2, expression: {
+      source: "everything", studyRuns: ["a", "a", 7, ""], calibrators: "x", references: [], control: 3, scaleTo: "max",
+      tTest: "welch", efficiency: "guess", customEfficiencies: { A: 1.9, B: 9, C: "2" }, chart: "pie", errorBars: "sem",
+      errorMultiple: 5, foldThreshold: 0.5, pThreshold: 2, volcanoCondition: null, clusterBy: "none", colours: "pink",
+    } });
+    const e = parseProject(text).project.expression;
+    expect(e).toEqual({ ...DEFAULT_EXPRESSION, studyRuns: ["a"], references: [], errorBars: "sem", clusterBy: "none",
+      customEfficiencies: { A: 1.9 } });
+    // an explicit "no control" is kept apart from "not chosen"
+    expect(parseProject(JSON.stringify({ format: "qpcr-lab-project", expression: { control: "" } })).project.expression.control).toBe("");
   });
 
   it("fingerprints run files with SHA-256", async () => {

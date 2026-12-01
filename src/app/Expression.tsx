@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import {
   WELLS, combinePlates, conditionOf, standardCurves, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
-  type Analysis, type Assay, type ExpressionResult, type Layout, type PlateInput, type Run,
+  type Analysis, type Assay, type ChartKind, type EfficiencyMode, type ExpressionChoices, type ExpressionResult, type Layout,
+  type PlateInput, type Run,
 } from "../core";
 import { version } from "../../package.json";
 import { BarChart, BoxChart, ChartFrame, Clustergram, PlateHeatMap, ScatterChart, VolcanoChart, type ErrMode, type Scheme } from "./ExprCharts";
@@ -12,8 +13,6 @@ import { downloadRdml } from "./rdmlExport";
 const CTRL_GUESS = /ctrl|control|untreated|vehicle|mock|wt|baseline|dmso/i;
 const USABLE = new Set(["", "Unknown"]);
 
-type EffMode = "assume" | "measured" | "standard" | "library" | "custom";
-type ChartKind = "bar" | "box" | "volcano" | "cluster" | "scatter" | "heatmap";
 
 export interface RunData {
   name: string;
@@ -29,29 +28,24 @@ interface Props {
   runs: RunData[];
   active: number;
   assays: Assay[];      // assay library: reference flags and efficiencies as defaults
+  // choices kept by the app (saved in project files); null fields fall back to defaults for the data shown
+  choices: ExpressionChoices;
+  setChoices: (patch: Partial<ExpressionChoices>) => void;
 }
 
-export function Expression({ runs, active, assays }: Props) {
+export function Expression({ runs, active, assays, choices: ch, setChoices: set }: Props) {
   const cur = runs[active];
   const named = runs.filter((r) => Object.keys(r.layout).length);
-  const [source, setSource] = useState<"run" | "study">("run");
-  const [studyRuns, setStudyRuns] = useState<string[]>(() => named.map((r) => r.name));
-  const [calChoice, setCalChoice] = useState<string[] | null>(null); // null = all detected calibrators
-  const [tTest, setTTest] = useState<"welch" | "student">("welch");
-  const [scaleTo, setScaleTo] = useState<"control" | "highest" | "lowest" | "average">("control");
-  const [errMode, setErrMode] = useState<ErrMode>("sd");
-  const [mult, setMult] = useState(1);
-  const [chart, setChart] = useState<ChartKind>("bar");
-  const [fc, setFc] = useState(2);
-  const [pThr, setPThr] = useState(0.05);
-  const [volcanoOnly, setVolcanoOnly] = useState("");
-  const [clusterBy, setClusterBy] = useState<"both" | "targets" | "samples" | "none">("both");
-  const [scheme, setScheme] = useState<Scheme>("red-green");
-  const [xSample, setXSample] = useState("");
-  const [ySample, setYSample] = useState("");
-  const [heatPlate, setHeatPlate] = useState("");
+  const studyKey = (ch.studyRuns ?? named.map((r) => r.name)).join("\n");
+  const studyRuns = useMemo(() => (studyKey ? studyKey.split("\n") : []), [studyKey]);
+  const calChoice = ch.calibrators;
+  const { tTest, scaleTo, chart, clusterBy } = ch;
+  const errMode: ErrMode = ch.errorBars, mult = ch.errorMultiple, fc = ch.foldThreshold, pThr = ch.pThreshold;
+  const scheme: Scheme = ch.colours;
+  const setScheme = (colours: Scheme) => set({ colours });
+  const setRefs = (references: string[]) => set({ references });
 
-  const study = source === "study";
+  const study = ch.source === "study" && named.length >= 2;
   const plates: PlateInput[] = useMemo(() => (study ? runs.filter((r) => studyRuns.includes(r.name)) : [cur])
     .map((r) => ({ run: r.name, cq: r.an.cq, layout: r.layout, exclude: r.exclude })), [study, runs, studyRuns, cur]);
   const detected = useMemo(() => (study ? suggestCalibrators(plates) : []), [study, plates]);
@@ -66,15 +60,20 @@ export function Expression({ runs, active, assays }: Props) {
 
   const lib = (t: string) => assays.find((a) => a.name.toLowerCase() === t.toLowerCase());
   const libEff = Object.fromEntries(targets.flatMap((t) => { const e = lib(t)?.efficiency; return e ? [[t, e]] : []; })) as Record<string, number>;
-  const [refs, setRefs] = useState<string[]>(() => {
-    const fromLib = targets.filter((t) => lib(t)?.reference);
-    return fromLib.length ? fromLib : targets.filter(isLikelyReference);
-  });
+  // a saved choice that does not fit the data shown (another run, other names) gives way to the default
+  const fromLib = targets.filter((t) => lib(t)?.reference);
+  const defaultRefs = fromLib.length ? fromLib : targets.filter(isLikelyReference);
+  const refs = ch.references && (ch.references.length === 0 || ch.references.some((t) => targets.includes(t))) ? ch.references : defaultRefs;
   const refsUsed = refs.filter((t) => targets.includes(t));
-  const [control, setControl] = useState(() => conditions.find((c) => CTRL_GUESS.test(c)) ?? conditions[0] ?? "");
-  const [mode, setMode] = useState<EffMode>(() => (Object.keys(libEff).length ? "library" : "assume"));
-  const [custom, setCustom] = useState<Record<string, string>>(() =>
-    Object.fromEntries(Object.entries(libEff).map(([t, e]) => [t, String(e)])));
+  const control = ch.control !== null && (ch.control === "" || conditions.includes(ch.control)) ? ch.control
+    : conditions.find((c) => CTRL_GUESS.test(c)) ?? conditions[0] ?? "";
+  const mode: EfficiencyMode = ch.efficiency ?? (Object.keys(libEff).length ? "library" : "assume");
+  // typed text stays here (it may be half a number); the parsed values go to the choices
+  const [custom, setCustomText] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(Object.keys(ch.customEfficiencies).length ? ch.customEfficiencies : libEff).map(([t, e]) => [t, String(e)])));
+  const parseCustom = (c: Record<string, string>) =>
+    Object.fromEntries(Object.entries(c).map(([t, v]) => [t, Number(v)]).filter(([, v]) => (v as number) > 1 && (v as number) <= 2.2)) as Record<string, number>;
+  const setCustom = (c: Record<string, string>) => { setCustomText(c); set({ customEfficiencies: parseCustom(c) }); };
 
   // curve-based efficiency: mean over the wells of each target on the plates in use
   const measured = useMemo(() => {
@@ -101,7 +100,7 @@ export function Expression({ runs, active, assays }: Props) {
     if (mode === "standard") return fromCurves;
     if (mode === "measured") return measured;
     if (mode === "library") return libEff;
-    return Object.fromEntries(Object.entries(custom).map(([t, v]) => [t, Number(v)]).filter(([, v]) => (v as number) > 1 && (v as number) <= 2.2));
+    return parseCustom(custom);
   }, [mode, measured, fromCurves, custom, JSON.stringify(libEff)]);
 
   const res: ExpressionResult | null = useMemo(() => {
@@ -116,9 +115,9 @@ export function Expression({ runs, active, assays }: Props) {
   const sourceCard = (
     <div className="card source">
       <div className="source-modes">
-        <label className="opt"><input type="radio" checked={!study} onChange={() => setSource("run")} /> This run <span className="muted">({cur.name})</span></label>
+        <label className="opt"><input type="radio" checked={!study} onChange={() => set({ source: "run" })} /> This run <span className="muted">({cur.name})</span></label>
         <label className="opt" title={named.length < 2 ? "Open two or more runs with plate layouts to combine them" : ""}>
-          <input type="radio" checked={study} disabled={named.length < 2} onChange={() => setSource("study")} />
+          <input type="radio" checked={study} disabled={named.length < 2} onChange={() => set({ source: "study" })} />
           Gene study: combine runs{named.length < 2 && <span className="muted"> (open two or more named runs)</span>}
         </label>
       </div>
@@ -129,7 +128,7 @@ export function Expression({ runs, active, assays }: Props) {
             {named.map((r) => (
               <label key={r.name} className="pill">
                 <input type="checkbox" checked={studyRuns.includes(r.name)}
-                  onChange={(e) => setStudyRuns(e.target.checked ? [...studyRuns, r.name] : studyRuns.filter((x) => x !== r.name))} /> {r.name}
+                  onChange={(e) => set({ studyRuns: e.target.checked ? [...studyRuns, r.name] : studyRuns.filter((x) => x !== r.name) })} /> {r.name}
               </label>
             ))}
           </div>
@@ -139,7 +138,7 @@ export function Expression({ runs, active, assays }: Props) {
             {detected.map((s) => (
               <label key={s} className="pill">
                 <input type="checkbox" checked={calibrators.includes(s)}
-                  onChange={(e) => setCalChoice(e.target.checked ? [...calibrators, s] : calibrators.filter((c) => c !== s))} /> {s}
+                  onChange={(e) => set({ calibrators: e.target.checked ? [...calibrators, s] : calibrators.filter((c) => c !== s) })} /> {s}
               </label>
             ))}
           </div>
@@ -180,12 +179,13 @@ export function Expression({ runs, active, assays }: Props) {
   const testName = tTest === "student" ? "Student" : "Welch";
   const warnings = [...(combined?.warnings ?? []), ...(res?.warnings ?? [])];
   const others = conditions.filter((c) => c !== control);
+  const volcanoOnly = others.includes(ch.volcanoCondition) ? ch.volcanoCondition : "";
   const sampleList = [...new Set((res?.samples ?? []).filter((r) => Number.isFinite(r.log2Nrq)).map((r) => r.sample))].sort(natural);
   const condOf = (smp: string) => res?.samples.find((r) => r.sample === smp)?.condition ?? "";
-  const xS = sampleList.includes(xSample) ? xSample : sampleList.find((x) => condOf(x) === control) ?? sampleList[0] ?? "";
-  const yS = sampleList.includes(ySample) ? ySample : sampleList.find((x) => condOf(x) !== condOf(xS)) ?? sampleList[1] ?? xS;
+  const xS = sampleList.includes(ch.scatterX) ? ch.scatterX : sampleList.find((x) => condOf(x) === control) ?? sampleList[0] ?? "";
+  const yS = sampleList.includes(ch.scatterY) ? ch.scatterY : sampleList.find((x) => condOf(x) !== condOf(xS)) ?? sampleList[1] ?? xS;
   const plateNames = plates.map((p) => p.run);
-  const hp = plateNames.includes(heatPlate) ? heatPlate : plateNames[0];
+  const hp = plateNames.includes(ch.heatPlate) ? ch.heatPlate : plateNames[0];
   const heatLayout = runs.find((r) => r.name === hp)?.layout ?? cur.layout;
 
   return (
@@ -205,26 +205,29 @@ export function Expression({ runs, active, assays }: Props) {
         </div>
         <div>
           <h2>Control condition</h2>
-          <select value={control} onChange={(e) => setControl(e.target.value)}>
+          <select value={control} onChange={(e) => set({ control: e.target.value })}>
             {conditions.map((c) => <option key={c}>{c}</option>)}
             <option value="">(no control)</option>
           </select>
           <h2 className="mt">Scale to</h2>
-          <select value={!control && scaleTo === "control" ? "average" : scaleTo} onChange={(e) => setScaleTo(e.target.value as typeof scaleTo)}>
+          <select value={!control && scaleTo === "control" ? "average" : scaleTo} onChange={(e) => set({ scaleTo: e.target.value as typeof scaleTo })}>
             <option value="control" disabled={!control}>Control = 1</option>
             <option value="highest">Highest sample = 1</option>
             <option value="lowest">Lowest sample = 1</option>
             <option value="average">Average (geometric mean) = 1</option>
           </select>
           <h2 className="mt">t-test</h2>
-          <select value={tTest} onChange={(e) => setTTest(e.target.value as "welch" | "student")}>
+          <select value={tTest} onChange={(e) => set({ tTest: e.target.value as typeof tTest })}>
             <option value="welch">Welch (unequal variances)</option>
             <option value="student">Student (equal variances, as CFX Maestro)</option>
           </select>
         </div>
         <div>
           <h2>Efficiency</h2>
-          <select value={mode} onChange={(e) => setMode(e.target.value as EffMode)}>
+          <select value={mode} onChange={(e) => {
+            const efficiency = e.target.value as EfficiencyMode;
+            set(efficiency === "custom" ? { efficiency, customEfficiencies: parseCustom(custom) } : { efficiency });
+          }}>
             <option value="assume">Assume 100 % (2^−ΔΔCq)</option>
             <option value="measured">Measured from curves (mean per target)</option>
             <option value="standard" disabled={!Object.keys(fromCurves).length}>From standard curves{Object.keys(fromCurves).length ? "" : " (none in this data)"}</option>
@@ -281,15 +284,15 @@ export function Expression({ runs, active, assays }: Props) {
               <h2>Expression {scaleLabel} (normalised to {refsUsed.join(", ") || "–"})</h2>
               <nav className="seg" role="tablist">
                 {([["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["scatter", "Scatter"], ["cluster", "Clustergram"], ["heatmap", "Heat map"]] as [ChartKind, string][]).map(([k, l]) => (
-                  <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => setChart(k)}>{l}</button>
+                  <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => set({ chart: k })}>{l}</button>
                 ))}
               </nav>
             </div>
             {chart === "bar" && (
               <ChartFrame name={`${dataName}_bar`} controls={<>
-                <label>Error bars <select value={errMode} onChange={(e) => setErrMode(e.target.value as ErrMode)}>
+                <label>Error bars <select value={errMode} onChange={(e) => set({ errorBars: e.target.value as ErrMode })}>
                   <option value="sd">SD</option><option value="sem">SEM</option><option value="ci">95 % CI</option></select></label>
-                {errMode !== "ci" && <label>× <select value={mult} onChange={(e) => setMult(Number(e.target.value))}>
+                {errMode !== "ci" && <label>× <select value={mult} onChange={(e) => set({ errorMultiple: Number(e.target.value) })}>
                   {[1, 2, 3].map((m) => <option key={m}>{m}</option>)}</select></label>}
                 <span className="muted small">bars: mean log2 of biological replicates · dots: samples</span>
               </>}>
@@ -303,10 +306,10 @@ export function Expression({ runs, active, assays }: Props) {
             )}
             {chart === "volcano" && (
               <ChartFrame name={`${dataName}_volcano`} controls={<>
-                <label>Condition <select value={volcanoOnly} onChange={(e) => setVolcanoOnly(e.target.value)}>
+                <label>Condition <select value={volcanoOnly} onChange={(e) => set({ volcanoCondition: e.target.value })}>
                   <option value="">All vs {control}</option>{others.map((c) => <option key={c}>{c}</option>)}</select></label>
-                <label>Fold change ≥ <input type="number" className="num-s" min={1} step={0.1} value={fc} onChange={(e) => setFc(Math.max(1, Number(e.target.value) || 1))} /></label>
-                <label>p &lt; <input type="number" className="num-s" min={0.0001} max={1} step={0.01} value={pThr} onChange={(e) => setPThr(Math.min(1, Math.max(1e-6, Number(e.target.value) || 0.05)))} /></label>
+                <label>Fold change ≥ <input type="number" className="num-s" min={1} step={0.1} value={fc} onChange={(e) => set({ foldThreshold: Math.max(1, Number(e.target.value) || 1) })} /></label>
+                <label>p &lt; <input type="number" className="num-s" min={0.0001} max={1} step={0.01} value={pThr} onChange={(e) => set({ pThreshold: Math.min(1, Math.max(1e-6, Number(e.target.value) || 0.05)) })} /></label>
                 <SchemeSelect scheme={scheme} setScheme={setScheme} />
               </>}>
                 {(ref) => !control ? <p className="hint">The volcano plot compares conditions with a control; choose one.</p> : <VolcanoChart res={res} control={control} fcThreshold={fc} pThreshold={pThr} scheme={scheme} svgRef={ref} only={volcanoOnly} />}
@@ -314,11 +317,11 @@ export function Expression({ runs, active, assays }: Props) {
             )}
             {chart === "scatter" && (
               <ChartFrame name={`${dataName}_scatter`} controls={<>
-                <label>Control sample <select value={xS} onChange={(e) => setXSample(e.target.value)}>
+                <label>Control sample <select value={xS} onChange={(e) => set({ scatterX: e.target.value })}>
                   {sampleList.map((x) => <option key={x}>{x}</option>)}</select></label>
-                <label>Experimental sample <select value={yS} onChange={(e) => setYSample(e.target.value)}>
+                <label>Experimental sample <select value={yS} onChange={(e) => set({ scatterY: e.target.value })}>
                   {sampleList.map((x) => <option key={x}>{x}</option>)}</select></label>
-                <label>Fold change ≥ <input type="number" className="num-s" min={1} step={0.1} value={fc} onChange={(e) => setFc(Math.max(1, Number(e.target.value) || 1))} /></label>
+                <label>Fold change ≥ <input type="number" className="num-s" min={1} step={0.1} value={fc} onChange={(e) => set({ foldThreshold: Math.max(1, Number(e.target.value) || 1) })} /></label>
                 <SchemeSelect scheme={scheme} setScheme={setScheme} />
               </>}>
                 {(ref) => sampleList.length < 2 ? <p className="hint">Needs two samples with normalised expression.</p>
@@ -327,7 +330,7 @@ export function Expression({ runs, active, assays }: Props) {
             )}
             {chart === "heatmap" && (
               <ChartFrame name={`${dataName}_heatmap_${hp}`} controls={<>
-                {plateNames.length > 1 && <label>Plate <select value={hp} onChange={(e) => setHeatPlate(e.target.value)}>
+                {plateNames.length > 1 && <label>Plate <select value={hp} onChange={(e) => set({ heatPlate: e.target.value })}>
                   {plateNames.map((x) => <option key={x}>{x}</option>)}</select></label>}
                 <SchemeSelect scheme={scheme} setScheme={setScheme} />
                 <span className="muted small">each well: its sample's expression for its target, {scaleLabel}</span>
@@ -337,7 +340,7 @@ export function Expression({ runs, active, assays }: Props) {
             )}
             {chart === "cluster" && (
               <ChartFrame name={`${dataName}_clustergram`} controls={<>
-                <label>Cluster by <select value={clusterBy} onChange={(e) => setClusterBy(e.target.value as typeof clusterBy)}>
+                <label>Cluster by <select value={clusterBy} onChange={(e) => set({ clusterBy: e.target.value as typeof clusterBy })}>
                   <option value="both">Both</option><option value="targets">Targets</option><option value="samples">Samples</option><option value="none">None</option></select></label>
                 <SchemeSelect scheme={scheme} setScheme={setScheme} />
                 <span className="muted small">log2 expression vs {control}; average linkage, Euclidean distance</span>

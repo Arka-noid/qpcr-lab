@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { DEFAULT_QC, isLikelyReference, makeProject, mergeAssays, parseProject, projectToJson, sha256Hex, type ProjectRun, qcReport, startingQuantities, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
+import { DEFAULT_EXPRESSION, DEFAULT_QC, type ExpressionChoices, isLikelyReference, makeProject, mergeAssays, parseProject, projectToJson, sha256Hex, type ProjectRun, qcReport, startingQuantities, type Assay, readZpcr, WELLS, type Layout, type QcReport, type QcSettings, type Run } from "../core";
 import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
@@ -36,6 +36,10 @@ export function App() {
   const projectRuns = useRef(new Map<string, ProjectRun>());
   const [qc, setQc] = useState<QcSettings>(DEFAULT_QC);
   const [assays, setAssaysState] = useState<Assay[]>(loadAssays);
+  // Gene expression tab choices: kept here so they survive tab and run switches and go into project files
+  const [expr, setExpr] = useState<ExpressionChoices>(DEFAULT_EXPRESSION);
+  const setExprPatch = useCallback((patch: Partial<ExpressionChoices>) => setExpr((c) => ({ ...c, ...patch })), []);
+  const [projectGen, setProjectGen] = useState(0); // remounts the tab after a project is opened
   const setAssays = (a: Assay[]) => { setAssaysState(a); saveAssays(a); };
   const expectedTm = useMemo(
     () => Object.fromEntries(assays.filter((a) => a.tm !== null).map((a) => [a.name, a.tm as number])), [assays]);
@@ -91,6 +95,8 @@ export function App() {
       projectRuns.current.set(r.name, r);
     }
     setQc(project.qc);
+    setExpr(project.expression);
+    setProjectGen((g) => g + 1);
     if (project.assays.length) setAssays(mergeAssays(loadAssays(), project.assays));
     const notes = [...warnings];
     setRuns((prev) => prev.map((l) => {
@@ -109,10 +115,10 @@ export function App() {
   const saveProject = () => {
     const open = runs.map((l) => ({ name: l.run.name, sha256: l.sha256, layout: l.layout, excluded: [...l.exclude], settings: l.settings }));
     const others = [...projectRuns.current.values()].filter((r) => !runs.some((l) => l.run.name === r.name));
-    const p = makeProject(version, [...open, ...others], qc, assays);
+    const p = makeProject(version, [...open, ...others], qc, assays, expr);
     const name = runs.length === 1 ? runs[0].run.name : `qpcr-project_${p.saved.slice(0, 10)}`;
     downloadText(`${name}.qpcr.json`, projectToJson(p), "application/json");
-    setNotices([`Saved ${name}.qpcr.json: ${p.runs.length} run(s) with layouts, exclusions and settings, QC rules and the assay library. The run files themselves are not included.`]);
+    setNotices([`Saved ${name}.qpcr.json: ${p.runs.length} run(s) with layouts, exclusions and settings, QC rules, the assay library and the Gene expression choices. The run files themselves are not included.`]);
   };
 
   const setLayout = (i: number) => (layout: Layout) => {
@@ -141,6 +147,8 @@ export function App() {
   const runsRef = useRef(runs);
   runsRef.current = runs;
   const cur = runs[active];
+  const exprRuns = useMemo(() => runs.map((r) => ({ name: r.run.name, an: r.an, layout: r.layout, exclude: r.exclude, run: r.eff,
+    manualThreshold: r.settings.threshold !== null, method: baselineText(r.settings.baseline) })), [runs]);
   const report = useMemo(() => (cur ? qcReport(cur.an, cur.layout, qc, cur.exclude, expectedTm) : null), [cur, qc, expectedTm]);
 
   return (
@@ -160,12 +168,12 @@ export function App() {
           {cur ? "+ Add run files" : "Open run files"}
           <input type="file" accept=".zpcr" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
         </label>
-        <label className="button" title="Open a .qpcr.json project: plate layouts, exclusions, settings, QC rules, assay library">
+        <label className="button" title="Open a .qpcr.json project: plate layouts, exclusions, settings, QC rules, assay library, Gene expression choices">
           Open project…
           <input type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) openProject(f); e.target.value = ""; }} />
         </label>
         <button onClick={saveProject} disabled={!runs.length && !projectRuns.current.size}
-          title="Save layouts, exclusions, correction settings, QC rules and the assay library as a file (the run files are not included)">
+          title="Save layouts, exclusions, correction settings, QC rules, the assay library and the Gene expression choices as a file (the run files are not included)">
           Save project
         </button>
         <span className="privacy" title="The page is built without network access, so it cannot send your data anywhere.">
@@ -227,9 +235,8 @@ export function App() {
             <QcView key={cur.run.name} an={cur.an} layout={cur.layout} report={report!} exclude={cur.exclude}
               setExclude={setExclude(active)} qc={qc} setQc={setQc} />
           )}
-          {tab === "expression" && <Expression key={cur.run.name} active={active} assays={assays}
-            runs={runs.map((r) => ({ name: r.run.name, an: r.an, layout: r.layout, exclude: r.exclude, run: r.eff,
-              manualThreshold: r.settings.threshold !== null, method: baselineText(r.settings.baseline) }))} />}
+          {tab === "expression" && <Expression key={`${cur.run.name}|${projectGen}`} active={active} assays={assays}
+            runs={exprRuns} choices={expr} setChoices={setExprPatch} />}
         </main>
       )}
     </div>

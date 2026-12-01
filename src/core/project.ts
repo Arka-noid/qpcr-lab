@@ -10,7 +10,7 @@ import { DEFAULT_QC, type QcSettings } from "./qc";
 import type { Assay } from "./suggest";
 
 export const PROJECT_FORMAT = "qpcr-lab-project";
-export const PROJECT_VERSION = 1;
+export const PROJECT_VERSION = 2; // 2: Gene expression choices
 
 export interface ProjectSettings {
   wellFactors: boolean;
@@ -26,6 +26,41 @@ export interface ProjectRun {
   settings: ProjectSettings;
 }
 
+export const EFFICIENCY_MODES = ["assume", "measured", "standard", "library", "custom"] as const;
+export const CHART_KINDS = ["bar", "box", "volcano", "scatter", "cluster", "heatmap"] as const;
+export type EfficiencyMode = (typeof EFFICIENCY_MODES)[number];
+export type ChartKind = (typeof CHART_KINDS)[number];
+
+/** Choices made in the Gene expression tab. null = the app's automatic default for the data shown. */
+export interface ExpressionChoices {
+  source: "run" | "study";
+  studyRuns: string[] | null;        // null = every open run with a layout
+  calibrators: string[] | null;      // null = every detected calibrator
+  references: string[] | null;       // null = library reference flags, else names that look like reference genes
+  control: string | null;            // null = guessed from the condition names; "" = no control
+  scaleTo: "control" | "highest" | "lowest" | "average";
+  tTest: "welch" | "student";
+  efficiency: EfficiencyMode | null; // null = "library" if the library has efficiencies, else "assume"
+  customEfficiencies: Record<string, number>;
+  chart: ChartKind;
+  errorBars: "sd" | "sem" | "ci";
+  errorMultiple: number;             // 1, 2 or 3
+  foldThreshold: number;
+  pThreshold: number;
+  volcanoCondition: string;          // "" = all conditions
+  clusterBy: "both" | "targets" | "samples" | "none";
+  colours: "red-green" | "red-blue";
+  scatterX: string;                  // "" = automatic
+  scatterY: string;
+  heatPlate: string;
+}
+
+export const DEFAULT_EXPRESSION: ExpressionChoices = {
+  source: "run", studyRuns: null, calibrators: null, references: null, control: null, scaleTo: "control", tTest: "welch",
+  efficiency: null, customEfficiencies: {}, chart: "bar", errorBars: "sd", errorMultiple: 1, foldThreshold: 2, pThreshold: 0.05,
+  volcanoCondition: "", clusterBy: "both", colours: "red-green", scatterX: "", scatterY: "", heatPlate: "",
+};
+
 export interface Project {
   format: typeof PROJECT_FORMAT;
   version: number;
@@ -34,10 +69,12 @@ export interface Project {
   runs: ProjectRun[];
   qc: QcSettings;
   assays: Assay[];
+  expression: ExpressionChoices;
 }
 
-export function makeProject(app: string, runs: ProjectRun[], qc: QcSettings, assays: Assay[], saved = new Date()): Project {
-  return { format: PROJECT_FORMAT, version: PROJECT_VERSION, app, saved: saved.toISOString(), runs, qc, assays };
+export function makeProject(app: string, runs: ProjectRun[], qc: QcSettings, assays: Assay[],
+  expression: ExpressionChoices = DEFAULT_EXPRESSION, saved = new Date()): Project {
+  return { format: PROJECT_FORMAT, version: PROJECT_VERSION, app, saved: saved.toISOString(), runs, qc, assays, expression };
 }
 
 export function projectToJson(p: Project): string {
@@ -82,6 +119,40 @@ function cleanSettings(v: unknown): ProjectSettings {
   };
 }
 
+const oneOf = <T extends string>(v: unknown, opts: readonly T[], d: T): T => ((opts as readonly unknown[]).includes(v) ? (v as T) : d);
+const names = (v: unknown): string[] | null =>
+  Array.isArray(v) ? [...new Set(v.map(str).filter(Boolean))].slice(0, 1000) : null;
+
+function cleanExpression(v: unknown): ExpressionChoices {
+  if (!isObj(v)) return { ...DEFAULT_EXPRESSION };
+  const d = DEFAULT_EXPRESSION;
+  const custom: Record<string, number> = {};
+  if (isObj(v.customEfficiencies))
+    for (const [t, e] of Object.entries(v.customEfficiencies)) { const x = num(e, 1, 3); if (t && x !== null) custom[t.slice(0, 200)] = x; }
+  return {
+    source: oneOf(v.source, ["run", "study"], d.source),
+    studyRuns: names(v.studyRuns),
+    calibrators: names(v.calibrators),
+    references: names(v.references),
+    control: typeof v.control === "string" ? str(v.control) : null,
+    scaleTo: oneOf(v.scaleTo, ["control", "highest", "lowest", "average"], d.scaleTo),
+    tTest: oneOf(v.tTest, ["welch", "student"], d.tTest),
+    efficiency: (EFFICIENCY_MODES as readonly unknown[]).includes(v.efficiency) ? (v.efficiency as EfficiencyMode) : null,
+    customEfficiencies: custom,
+    chart: oneOf(v.chart, CHART_KINDS, d.chart),
+    errorBars: oneOf(v.errorBars, ["sd", "sem", "ci"], d.errorBars),
+    errorMultiple: [1, 2, 3].includes(v.errorMultiple as number) ? (v.errorMultiple as number) : d.errorMultiple,
+    foldThreshold: num(v.foldThreshold, 1, 1e6) ?? d.foldThreshold,
+    pThreshold: num(v.pThreshold, 1e-6, 1) ?? d.pThreshold,
+    volcanoCondition: str(v.volcanoCondition),
+    clusterBy: oneOf(v.clusterBy, ["both", "targets", "samples", "none"], d.clusterBy),
+    colours: oneOf(v.colours, ["red-green", "red-blue"], d.colours),
+    scatterX: str(v.scatterX),
+    scatterY: str(v.scatterY),
+    heatPlate: str(v.heatPlate),
+  };
+}
+
 /** Read a project file. Throws for files that are not projects; cleans everything else. */
 export function parseProject(text: string): { project: Project; warnings: string[] } {
   let raw: unknown;
@@ -109,7 +180,8 @@ export function parseProject(text: string): { project: Project; warnings: string
   const assays: Assay[] = (Array.isArray(raw.assays) ? raw.assays : []).filter(isObj).filter((a) => str(a.name)).map((a) => ({
     name: str(a.name), tm: num(a.tm, 0, 120), efficiency: num(a.efficiency, 0.5, 3), reference: a.reference === true,
   }));
-  return { project: { format: PROJECT_FORMAT, version, app: str(raw.app), saved: str(raw.saved), runs, qc, assays }, warnings };
+  const expression = cleanExpression(raw.expression); // absent in version 1 files: defaults
+  return { project: { format: PROJECT_FORMAT, version, app: str(raw.app), saved: str(raw.saved), runs, qc, assays, expression }, warnings };
 }
 
 /** SHA-256 of a run file, hex. Uses the browser's (or Node's) Web Crypto; "" if unavailable. */

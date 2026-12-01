@@ -124,12 +124,16 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 - **Scaling** (Maestro's options): control = 1, or highest / lowest / geometric-mean sample
   = 1 per target when there is no control (control condition "(no control)"); the shift does
   not change t-tests, ANOVA or Tukey; without a control there are no p-values vs control.
-- **Project files** (`*.qpcr.json`, format `qpcr-lab-project` v1): per run name + SHA-256
-  of the .zpcr, layout, excluded wells, correction settings; QC rules; assay library. No raw
-  data. Opening writes layouts/exclusions to localStorage (asks before replacing a different
-  saved layout), applies settings to open runs and to matching files opened later, warns
-  when a file's hash differs. Expression-tab choices (references, control, charts) are not
-  saved yet. Every field is validated on read (`parseProject`); bump the version on change.
+- **Project files** (`*.qpcr.json`, format `qpcr-lab-project` v2): per run name + SHA-256
+  of the .zpcr, layout, excluded wells, correction settings; QC rules; assay library; Gene
+  expression choices (`ExpressionChoices`: study runs, calibrators, references, control,
+  scaling, t-test, efficiency mode + custom values, chart options). No raw data. Opening
+  writes layouts/exclusions to localStorage (asks before replacing a different saved layout),
+  applies settings to open runs and to matching files opened later, warns when a file's hash
+  differs. Expression choices live in `App` (they survive tab and run switches); `null` means
+  "automatic", and a saved choice that does not fit the data shown (absent reference or
+  control) falls back to the automatic one. v1 files open with default choices. Every field
+  is validated on read (`parseProject`); bump the version on change.
 - **RDML**: v1.3, validated with the RDML consortium's `rdmlpython` (schema bundled there):
   `uv run --with rdmlpython python -c "import rdmlpython as r; print(r.Rdml().validate(filename='x.rdml'))"`.
   Fluorescence exported after well factors, before baseline subtraction; only named wells
@@ -152,8 +156,7 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 4. Still missing from Maestro's feature list (see docs/maestro-reference.md): Regression Cq
    mode and drift correction (the guide does not describe their algorithms; any version would
    be our own and needs the Python reference + parity), printable reports, RDML import.
-   Standard curves are not yet used to report absolute quantities in Gene expression; project
-   files do not yet keep the Gene expression choices.
+   Standard curves are not yet used to report absolute quantities in Gene expression.
 5. Wider instrument support (96-well, multi-dye) — only with real example files.
 6. UI: Cq labels truncate in narrow plate maps; no UI tests yet.
 
