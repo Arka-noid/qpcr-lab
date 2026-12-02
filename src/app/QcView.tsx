@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_QC, QC_RULE_LABELS, WELLS, type Analysis, type Layout, type QcFlag, type QcReport, type QcSettings } from "../core";
 import { TargetQc } from "./TargetQc";
 import { PlateMap } from "./PlateMap";
@@ -21,6 +21,16 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [hover, setHover] = useState<number | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const genes = useMemo(() => [...new Set(Object.values(layout).map(d => d.target).filter(Boolean))].sort(), [layout]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const target = picked === null ? genes[0] ?? "" : genes.includes(picked) ? picked : "";
+  const visible = (w: string) => !target || layout[w]?.target === target;
+  const flags = target ? report.flags.filter(f => f.target === target) : report.flags;
+  const failures = flags.filter(f => f.severity === "fail").length;
+  const warnings = flags.length - failures;
+  const replicates = target ? report.replicates.filter(g => g.target === target) : report.replicates;
+  const targets = target ? report.targets.filter(t => t.target === target) : report.targets;
+  const excluded = [...exclude].filter(visible);
   const named = Object.keys(layout).length > 0;
   const fmt = (v: number, d = 2) => (Number.isNaN(v) ? "–" : v.toFixed(d));
 
@@ -39,8 +49,8 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
     setExclude(s);
   };
   const selWells = [...sel].sort((a, b) => a - b).map((i) => WELLS[i]);
-  const pending = report.suggestedExclusions.filter((w) => !exclude.has(w));
-  const hoverWell = hover !== null ? WELLS[hover] : null;
+  const pending = report.suggestedExclusions.filter((w) => visible(w) && !exclude.has(w));
+  const hoverWell = hover !== null && visible(WELLS[hover]) ? WELLS[hover] : null;
 
   const wellChip = (w: string, outlier = false) => (
     <button key={w} className={"wchip" + (exclude.has(w) ? " out" : "") + (outlier ? " outlier" : "")}
@@ -54,23 +64,31 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
   return (
     <section className="qc">
       <div className="stats">
-        <span className={"qc-count" + (report.counts.fail ? " fail" : "")}><b>{report.counts.fail}</b> fail</span>
-        <span className={"qc-count" + (report.counts.warn ? " warn" : "")}><b>{report.counts.warn}</b> warning{report.counts.warn === 1 ? "" : "s"}</span>
-        <span><b>{exclude.size}</b> well{exclude.size === 1 ? "" : "s"} excluded</span>
+        {genes.length > 0 && <label>Gene <select aria-label="Gene" value={target} onChange={e => {
+          setPicked(e.target.value); setSel(new Set()); setHover(null);
+        }}>
+          <option value="">All genes</option>{genes.map(g => <option key={g}>{g}</option>)}
+        </select></label>}
+        <span className={"qc-count" + (failures ? " fail" : "")}><b>{failures}</b> fail</span>
+        <span className={"qc-count" + (warnings ? " warn" : "")}><b>{warnings}</b> warning{warnings === 1 ? "" : "s"}</span>
+        <span><b>{excluded.length}</b> well{excluded.length === 1 ? "" : "s"} excluded</span>
         {!named && <span className="muted small">No plate layout: only checks that need no names run (late Cq, efficiency by melt peak).</span>}
         <span className="stats-actions">
           <button onClick={() => toggle(pending, true)} disabled={!pending.length}
             title="Exclude the one well that disagrees with its replicates in each flagged group of three or more">
             Exclude suggested outliers ({pending.length})
           </button>
-          <button onClick={() => setExclude(new Set())} disabled={!exclude.size}>Include all</button>
+          <button onClick={() => toggle(excluded, false)} disabled={!excluded.length}>Include all{target ? " for gene" : ""}</button>
           <button onClick={() => setRulesOpen(true)}>⚙ QC rules…</button>
         </span>
       </div>
 
       <div className="grid">
-        <TargetQc cycles={cycles} onThreshold={onThreshold} an={an} layout={layout} replicates={report.replicates}
-          exclude={exclude} maxSd={qc.maxReplicateSd} />
+        {genes.length > 0 && <TargetQc key={target} target={target} cycles={cycles} onThreshold={onThreshold} an={an} layout={layout} replicates={replicates}
+          exclude={exclude} maxSd={qc.maxReplicateSd}>
+          <label>Replicate SD limit (cycles) <RuleNum label="Replicate SD limit" value={qc.maxReplicateSd} step={0.05}
+            onCommit={value => setQc({ ...qc, maxReplicateSd: value })} /></label>
+        </TargetQc>}
         <div className="card wide">
           <div className="card-head">
             <h2>Plate</h2>
@@ -90,9 +108,10 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
             </span>
           </div>
           <PlateMap selected={sel} onHover={setHover} hovered={hover}
-            onSelect={setSel}
+            onSelect={wells => setSel(new Set([...wells].filter(i => visible(WELLS[i]))))}
             cell={(i) => {
               const w = WELLS[i];
+              if (!visible(w)) return { label: "" };
               if (exclude.has(w)) return { label: "✕", className: "excl", title: `${w}: excluded` };
               const st = status(w);
               if (!st) return { label: "" };
@@ -106,12 +125,12 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
         </div>
 
         <div className="card wide">
-          <div className="card-head"><h2>Flags ({report.flags.length})</h2></div>
-          {report.flags.length === 0 ? <p className="muted">All checks passed.</p> : (
+          <div className="card-head"><h2>Flags ({flags.length})</h2></div>
+          {flags.length === 0 ? <p className="muted">All checks passed.</p> : (
             <table className="qc-flags">
               <thead><tr><th></th><th>Check</th><th>Details</th><th>Wells</th></tr></thead>
               <tbody>
-                {[...report.flags].sort(bySeverity).map((f, k) => (
+                {[...flags].sort(bySeverity).map((f, k) => (
                   <tr key={k} className={f.severity}>
                     <td><span className={"sev " + f.severity}>{f.severity === "fail" ? "Fail" : "Warn"}</span></td>
                     <td>{QC_RULE_LABELS[f.rule]}</td>
@@ -126,16 +145,16 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
           )}
         </div>
 
-        {report.replicates.length > 0 && (
+        {replicates.length > 0 && (
           <div className="card wide">
             <div className="card-head">
-              <h2>Replicate groups ({report.replicates.length})</h2>
+              <h2>Replicate groups ({replicates.length})</h2>
               <span className="muted small">Click a well to exclude or include it. Statistics leave excluded wells out.</span>
             </div>
             <table>
               <thead><tr><th>Sample</th><th>Target</th><th>Type</th><th>Wells</th><th>n</th><th>Mean Cq</th><th>SD</th><th>SEM</th><th>Range</th></tr></thead>
               <tbody>
-                {report.replicates.map((g) => (
+                {replicates.map((g) => (
                   <tr key={g.sample + "\u0000" + g.target + "\u0000" + g.type} className={g.sdCq > qc.maxReplicateSd ? "hi" : ""}>
                     <td>{g.sample}</td><td>{g.target}</td><td>{g.type || "–"}</td>
                     <td className="wells">{[...g.wells, ...g.excluded].sort(byWell).map((w) => wellChip(w, w === g.outlier))}</td>
@@ -153,7 +172,7 @@ export function QcView({ cycles, onThreshold, an, layout, report, exclude, setEx
           <table>
             <thead><tr><th>{named ? "Target" : "Group"}</th><th>Wells</th><th>Amplified</th><th>Mean efficiency</th><th>Median Tm (°C)</th><th>Lowest NTC/NRT Cq</th></tr></thead>
             <tbody>
-              {report.targets.map((t) => (
+              {targets.map((t) => (
                 <tr key={t.target} className={!Number.isNaN(t.meanEfficiency) && (t.meanEfficiency < qc.effMin || t.meanEfficiency > qc.effMax) ? "hi" : ""}>
                   <td>{t.target}</td><td>{t.nWells}</td><td>{t.nAmplified}</td><td>{fmt(t.meanEfficiency)}</td>
                   <td>{fmt(t.medianTm, 1)}</td><td>{fmt(t.lowestNegativeCq)}</td>

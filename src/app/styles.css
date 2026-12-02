@@ -273,3 +273,6 @@ details.dilution summary { cursor: pointer; font-size: 13px; color: var(--muted)
 .notice { margin: 12px 16px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--accent); font-size: 13px; }
 .notice .linklike { font-size: 12px; margin-top: 4px; }
 .foldchart .hm-empty { fill: var(--empty); }
+
+.sd-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .75rem 0; }
+.sd-feedback input { width: 5rem; }

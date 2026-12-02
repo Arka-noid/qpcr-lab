@@ -216,7 +216,7 @@ export function App() {
             {([["results", "Results"], ["layout", "Plate layout"], ["qc", "QC"], ["expression", "Gene expression"]] as [Tab, string][]).map(([k, label]) => (
               <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
                 {label}
-                {k === "qc" && report && (report.counts.fail + report.counts.warn > 0) && (
+                {k === "qc" && tab !== "qc" && report && (report.counts.fail + report.counts.warn > 0) && (
                   <span className={"badge" + (report.counts.fail ? " fail" : "")}
                     title={`${report.counts.fail} fail, ${report.counts.warn} warning(s)`}>{report.counts.fail + report.counts.warn}</span>
                 )}
