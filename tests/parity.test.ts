@@ -6,15 +6,17 @@
 //   1. export reference results (written to local-data/, which git ignores):
 //        uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr
 //   2. QPCR_DATA_DIR=/path/to/folder/with/zpcr/files npm test
-// Without QPCR_DATA_DIR it is skipped.
+//      (or put that path in local-data/data-dir.txt once; then plain `npm test` uses it)
+// Without a data folder it is skipped.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { analyse, readZpcr } from "../src/core";
 
-const DATA_DIR = process.env.QPCR_DATA_DIR;
 const REF_DIR = join(import.meta.dirname, "..", "local-data");
+const DIR_FILE = join(REF_DIR, "data-dir.txt");
+const DATA_DIR = process.env.QPCR_DATA_DIR || (existsSync(DIR_FILE) ? readFileSync(DIR_FILE, "utf8").trim() : undefined);
 const refs = existsSync(REF_DIR) ? readdirSync(REF_DIR).filter((f) => f.endsWith(".reference.json")) : [];
 
 interface Ref {

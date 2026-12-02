@@ -22,12 +22,59 @@ Every push to `main` runs tests and redeploys GitHub Pages (`.github/workflows/p
    Maestro as the app's name or branding; "reads files from CFX384" plus the
    "not affiliated" disclaimer is fine.
 
+## Who works on this
+
+- **biaginaruscica-bit**: the lab scientist who uses the app and decides how it should
+  change. She is the domain expert (qPCR, CFX Maestro), not a developer, and works with Codex.
+- **Arka-noid**: the maintainer, who works with Claude Code.
+
+Both publish by pushing straight to `main` (no branches, no pull requests). The push
+redeploys the live app.
+
+## Every session, whichever agent
+
+The person describes what they want. You handle all the git, tooling and publishing, and
+you explain it in plain words with no git or programming jargon.
+
+1. **Start**: run `bash scripts/session-start.sh` before anything else. It brings a clean
+   `main` up to date with GitHub. It prints `ACTION:` lines for anything you must sort out
+   yourself (leftover edits, unpushed commits, another branch, `npm install`, git email).
+   If leftover edits are not clearly part of what she is asking now, ask her whether to keep
+   them. Then tell her in one line that she has the latest version.
+2. **Understand**: restate the request in her terms. On scientific choices, ask her; don't
+   guess. Write her decisions into "Analysis decisions" below. That section is the memory
+   every agent and machine shares, so don't keep them in an agent's private memory.
+3. **Show**: run `npm run dev` and give her http://localhost:5173 to try the change on her
+   own runs. Change it until she is happy.
+4. **Publish**: only after she says yes to "Publish this to the live app?". Then:
+   - Run `npm run typecheck && npm test && npm run build && npm run check-data`. Fix every
+     failure; never publish with a failing check.
+   - Check the diff and the commit message for run names, sample names, instrument serials,
+     local paths and emails (rule 1).
+   - Commit with a short plain-language message that describes the change. Run
+     `git pull --rebase` and resolve any conflict yourself; ask her only about a scientific
+     choice. Then run `git push`.
+   - Wait for the deploy (`gh run watch`). Tell her the live app is updated and what changed
+     in one sentence.
+5. When something takes longer, tell her why. For example, a change to how results are
+   computed must also go into the Python reference (rule 3). Network steps (fetch, push,
+   `gh`) may need her approval in the agent's sandbox, so say in one line what each is for.
+
+**New machine** (the start script reports a missing tool or login): set it up with her.
+Install Node 22+ and `uv`, run `gh auth login` (it opens the browser), and run `npm install`.
+Set this repo's git identity to her GitHub login and noreply email
+(`<id>+<login>@users.noreply.github.com`; `gh api user` gives the id). Ask her which folder
+holds her `.zpcr` files and write its path to `local-data/data-dir.txt` (git ignores it);
+`npm test` then runs the parity tests on her runs.
+
 ## Commands
 
 ```bash
 npm run dev          # http://localhost:5173
 npm test             # synthetic + unit tests (parity skipped without data)
 QPCR_DATA_DIR=/path/to/zpcr/folder npm test   # adds parity vs Python on real runs
+                     # (or write that path once to local-data/data-dir.txt)
+bash scripts/session-start.sh   # first thing in every session (see above)
 npm run typecheck && npm run build && npm run check-data
 uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr   # writes local-data/*.reference.json
 ```
@@ -168,7 +215,7 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
 
 ## Conventions
 
-- Git identity for this repo is set locally to the GitHub login with the noreply email;
-  keep it that way (no personal email in public history).
+- On each machine, this repo's git identity is the contributor's GitHub login with the
+  noreply email; keep it that way (no personal email in public history).
 - Commit messages end with the co-author line used in history.
 - `.claude/launch.json` has `dev` (5173) and `preview` (4173) configurations.
