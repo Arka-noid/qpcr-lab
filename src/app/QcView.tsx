@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_QC, QC_RULE_LABELS, WELLS, type Analysis, type Layout, type QcFlag, type QcReport, type QcSettings } from "../core";
+import { TargetQc } from "./TargetQc";
 import { PlateMap } from "./PlateMap";
 
 interface Props {
+  cycles: number[];
+  onThreshold: (target: string, value: number | null) => void;
   an: Analysis;
   layout: Layout;
   report: QcReport;
@@ -14,7 +17,7 @@ interface Props {
 
 const FAIL = "#d92d20", WARN = "#f79009", OK = "#32a46a";
 
-export function QcView({ an, layout, report, exclude, setExclude, qc, setQc }: Props) {
+export function QcView({ cycles, onThreshold, an, layout, report, exclude, setExclude, qc, setQc }: Props) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [hover, setHover] = useState<number | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -66,6 +69,8 @@ export function QcView({ an, layout, report, exclude, setExclude, qc, setQc }: P
       </div>
 
       <div className="grid">
+        <TargetQc cycles={cycles} onThreshold={onThreshold} an={an} layout={layout} replicates={report.replicates}
+          exclude={exclude} maxSd={qc.maxReplicateSd} />
         <div className="card wide">
           <div className="card-head">
             <h2>Plate</h2>
@@ -85,7 +90,7 @@ export function QcView({ an, layout, report, exclude, setExclude, qc, setQc }: P
             </span>
           </div>
           <PlateMap selected={sel} onHover={setHover} hovered={hover}
-            onSelect={(s, add) => setSel(add ? new Set([...sel, ...s]) : s)}
+            onSelect={setSel}
             cell={(i) => {
               const w = WELLS[i];
               if (exclude.has(w)) return { label: "✕", className: "excl", title: `${w}: excluded` };

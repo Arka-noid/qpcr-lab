@@ -124,7 +124,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
       <div className="card">
         <PlateMap
           selected={sel}
-          onSelect={(s, add) => select(add ? new Set([...sel, ...s]) : s)}
+          onSelect={select}
           onHover={setHover}
           cell={(i) => {
             const d = layout[WELLS[i]];
@@ -140,7 +140,7 @@ export function PlateEditor({ runName, an, layout, setLayout, otherRuns, assays,
           {h
             ? [h, hd?.sample && `sample ${hd.sample}`, hd?.target && `target ${hd.target}`, hd?.condition && `condition ${hd.condition}`,
                hd?.type, hd?.quantity !== undefined && `quantity ${fmtQty(hd.quantity)}`, Number.isNaN(an.cq[hover!]) ? "no amplification" : `Cq ${an.cq[hover!].toFixed(2)}`].filter(Boolean).join(" · ")
-            : "Drag across wells to select. Shift/Cmd adds. Click a row letter or column number to select it."}
+            : "Drag across wells to select. Ctrl/⌘ toggles wells or rectangles. Shift adds. Click a row letter or column number to select it."}
         </div>
       </div>
 

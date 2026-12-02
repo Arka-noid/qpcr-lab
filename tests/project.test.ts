@@ -5,7 +5,7 @@ const run: ProjectRun = {
   name: "run1", sha256: "a".repeat(64),
   layout: { A1: { sample: "S1", target: "GAPDH", type: "Unknown", condition: "ctrl" }, B2: { sample: "", target: "G", type: "Standard", condition: "", quantity: 1e5 } },
   excluded: ["A1"],
-  settings: { wellFactors: false, threshold: 120, baseline: { ...DEFAULT_ANALYSIS, baseline: "fixed", first: 4, last: 14 } },
+  settings: { wellFactors: false, threshold: 120, targetThresholds: { GAPDH: 75 }, baseline: { ...DEFAULT_ANALYSIS, baseline: "fixed", first: 4, last: 14 } },
 };
 
 describe("project files", () => {

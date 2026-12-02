@@ -294,7 +294,7 @@ def _flush(wells, t, labels):
 
 def analyse(run: Run, threshold: float | None = None, baseline: str = "adaptive",
             first: int = 3, last: int = 10, span: int = 8, gap: int = 3,
-            min_rise: float = 10.0) -> Analysis:
+            min_rise: float = 10.0, well_thresholds: dict[str, float] | None = None) -> Analysis:
     """Full pipeline: baseline -> Cq -> efficiency -> melt.
 
     ``baseline="adaptive"`` (default): a first pass on cycles [first, last]
@@ -314,6 +314,11 @@ def analyse(run: Run, threshold: float | None = None, baseline: str = "adaptive"
         threshold = float(10 * noise.median())
     cq, threshold = call_cq(bs, threshold, first, last, min_rise)
     eff, r2 = well_efficiency(bs, cq, threshold)
+    for well, level in (well_thresholds or {}).items():
+        curves = bs[[well]]
+        calls, _ = call_cq(curves, level, first, last, min_rise)
+        fits, fit_r2 = well_efficiency(curves, calls, level)
+        cq[well], eff[well], r2[well] = calls[well], fits[well], fit_r2[well]
     dmelt = melt_derivative(run.melt)
     tm = melt_peaks(dmelt).where(cq.notna())
     return Analysis(bs, noise, threshold, cq, eff, r2, dmelt, tm, amplicon_groups(tm))

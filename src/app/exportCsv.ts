@@ -14,6 +14,7 @@ export function summaryRows(
     ["# protocol", run.protocol],
     ["# corrections", (run.wellFactors ? "well factors (flyover, channel " + run.channel + "); " : "") + baselineText(settings.baseline)],
     ["# threshold_RFU", an.threshold.toFixed(3)],
+    ...Object.entries(settings.targetThresholds ?? {}).map(([target, level]) => ["# target_threshold_RFU", target, String(level)]),
     ["# excluded_wells", [...exclude].join(" ")],
     ...(qc?.standardCurves ?? []).filter((c) => Number.isFinite(c.slope)).map((c) =>
       ["# standard_curve", `${c.target}: slope ${c.slope.toFixed(4)}, intercept ${c.intercept.toFixed(3)}, R2 ${c.r2.toFixed(4)}, efficiency ${c.efficiencyPct.toFixed(1)} %`]),

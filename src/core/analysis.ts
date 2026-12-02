@@ -17,6 +17,7 @@ export interface Analysis {
   bs: Float64Array[];          // baseline-subtracted curves, per well
   noise: Float64Array;         // residual SD in each well's baseline window
   threshold: number;
+  targetThresholds?: Record<string, number>;
   cq: Float64Array;            // NaN = no amplification
   efficiency: Float64Array;    // 2.0 = perfect doubling; NaN = not estimable
   effR2: Float64Array;
@@ -176,7 +177,8 @@ export const DEFAULT_ANALYSIS: Required<AnalysisOptions> = {
   baseline: "adaptive", first: 3, last: 10, span: 8, gap: 3, minRise: 10,
 };
 
-export function analyse(run: Run, threshold: number | null = null, options: AnalysisOptions = {}): Analysis {
+export function analyse(run: Run, threshold: number | null = null, options: AnalysisOptions = {},
+  overrides: ReadonlyMap<number, number[]> = new Map()): Analysis {
   const { cycles, temps } = run;
   const o = { ...DEFAULT_ANALYSIS, ...options };
   const win = { first: o.first, last: o.last };
@@ -191,6 +193,18 @@ export function analyse(run: Run, threshold: number | null = null, options: Anal
   const thr = threshold ?? 10 * median(noise);
   const { cq } = callCq(cycles, bs, thr, { ...win, minRise: o.minRise });
   const { eff, r2 } = wellEfficiency(cycles, bs, cq, thr);
+  // Adjust the crossing on the displayed baseline-corrected curves. Keep the
+  // baseline fit and automatic run threshold stable while comparing targets.
+  for (const [level, indices] of overrides) {
+    const curves = indices.map(i => bs[i]);
+    const calls = callCq(cycles, curves, level, { ...win, minRise: o.minRise }).cq;
+    const fits = wellEfficiency(cycles, curves, calls, level);
+    indices.forEach((i, j) => {
+      cq[i] = calls[j];
+      eff[i] = fits.eff[j];
+      r2[i] = fits.r2[j];
+    });
+  }
   const dmelt = meltDerivative(temps, run.melt);
   const tm = meltPeaks(temps, dmelt).map((t, i) => (Number.isNaN(cq[i]) ? NaN : t));
   const amplicon = ampliconGroups(tm);

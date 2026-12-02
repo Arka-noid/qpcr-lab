@@ -2,12 +2,13 @@
 // with them. Extend CorrectionSettings here (and in analyseRun) when new
 // options are added.
 
-import { analyse, DEFAULT_ANALYSIS, type AnalysisOptions, type Analysis, type Run } from "../core";
+import { WELLS, type Layout, analyse, DEFAULT_ANALYSIS, type AnalysisOptions, type Analysis, type Run } from "../core";
 
 export type BaselineSettings = Required<AnalysisOptions>;
 
 export interface CorrectionSettings {
   wellFactors: boolean;
+  targetThresholds?: Record<string, number>;
   threshold: number | null; // null = automatic (10 x median baseline noise)
   baseline: BaselineSettings;
 }
@@ -26,9 +27,19 @@ export interface Analysed {
 }
 
 /** All analysis in the UI goes through here. */
-export function analyseRun(run: Run, settings: CorrectionSettings): Analysed {
+export function analyseRun(run: Run, settings: CorrectionSettings, layout: Layout): Analysed {
   const eff = effectiveRun(run, settings);
-  return { eff, settings, an: analyse(eff, settings.threshold, settings.baseline) };
+  const overrides = new Map<number, number[]>();
+  const levels = settings.targetThresholds;
+  if (levels) WELLS.forEach((w, i) => {
+    const level = levels[layout[w]?.target];
+    if (!Number.isFinite(level) || level <= 0) return;
+    if (!overrides.has(level)) overrides.set(level, []);
+    overrides.get(level)!.push(i);
+  });
+  const an = analyse(eff, settings.threshold, settings.baseline, overrides);
+  an.targetThresholds = levels;
+  return { eff, settings, an };
 }
 
 /** Short human description of the baseline settings, e.g. for the stats line and CSV. */

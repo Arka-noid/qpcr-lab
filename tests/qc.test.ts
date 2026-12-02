@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyToWells, analyse, qcReport, readZpcr, wellIndex, N_WELLS, type Analysis, type Layout, type WellType } from "../src/core";
+import { analyseRun, DEFAULT_SETTINGS } from "../src/app/settings";
 import { buildZpcr, type SynthWell } from "./synthetic";
 
 // Two targets in triplicate: "T80" (Tm 80) for samples S1-S3 in rows A-C, cols 1-3,
@@ -51,6 +52,17 @@ describe("qcReport", () => {
     expect(groups.map(g => g.wells)).toEqual([["A1", "B1"], ["C1"], ["A2", "B2"], ["A3", "B3"]]);
     expect(result.layout.B1.condition).toBe("treated");
     expect(result.layout.A4).toEqual(original.A4);
+  });
+
+  it("recalculates Cq and replicate statistics only for the target with a manual threshold", () => {
+    const run = readZpcr(buildZpcr({ wells: plate(), noise: 1 }), "qc.zpcr");
+    const l = layout();
+    const adjusted = analyseRun(run, { ...DEFAULT_SETTINGS, targetThresholds: { T80: 100 } }, l).an;
+    const before = qcReport(base, l), after = qcReport(adjusted, l);
+    expect(adjusted.cq[wellIndex("A1")]).toBeGreaterThan(base.cq[wellIndex("A1")]);
+    expect(after.replicates.find(g => g.target === "T80")!.sdCq)
+      .not.toEqual(before.replicates.find(g => g.target === "T80")!.sdCq);
+    expect(after.replicates.filter(g => g.target === "T84")).toEqual(before.replicates.filter(g => g.target === "T84"));
   });
 
   it("passes a clean plate", () => {

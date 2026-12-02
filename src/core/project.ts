@@ -10,10 +10,12 @@ import { DEFAULT_QC, type QcSettings } from "./qc";
 import type { Assay } from "./suggest";
 
 export const PROJECT_FORMAT = "qpcr-lab-project";
-export const PROJECT_VERSION = 2; // 2: Gene expression choices
+export const PROJECT_VERSION = 3; // 3: target thresholds
+// Version 2 added gene expression choices.
 
 export interface ProjectSettings {
   wellFactors: boolean;
+  targetThresholds?: Record<string, number>;
   threshold: number | null;
   baseline: Required<AnalysisOptions>;
 }
@@ -107,6 +109,8 @@ function cleanSettings(v: unknown): ProjectSettings {
   const d = DEFAULT_ANALYSIS;
   return {
     wellFactors: typeof s.wellFactors === "boolean" ? s.wellFactors : true,
+    ...(isObj(s.targetThresholds) && { targetThresholds: Object.fromEntries(Object.entries(s.targetThresholds)
+      .filter((entry): entry is [string, number] => !!entry[0] && typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > 0)) }),
     threshold: num(s.threshold, Number.MIN_VALUE, 1e9),
     baseline: {
       baseline: b.baseline === "fixed" ? "fixed" : "adaptive",

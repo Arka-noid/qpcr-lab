@@ -89,11 +89,13 @@ export function toRdmlXml(plates: RdmlPlate[], opts: RdmlOptions): string {
   x.push(`<experiment id="qPCR Lab export">`);
   plates.forEach((p, k) => {
     x.push(`<run id="${esc(p.name)}">`);
-    x.push(`<description>Cq from qPCR Lab (threshold ${f(p.an.threshold)} RFU). Fluorescence after well-factor correction${p.run.wellFactors ? "" : " (not applied)"}, before baseline subtraction.</description>`);
+    const levels = Object.entries(p.an.targetThresholds ?? {});
+    const overrides = levels.map(([t, v]) => `${esc(t)} = ${f(v)} RFU`).join(", ");
+    x.push(`<description>Cq from qPCR Lab (threshold ${f(p.an.threshold)} RFU${overrides ? "; target thresholds: " + overrides : ""}). Fluorescence after well-factor correction${p.run.wellFactors ? "" : " (not applied)"}, before baseline subtraction.</description>`);
     x.push(`<instrument>CFX384 (raw run file)</instrument>`);
     x.push(`<dataCollectionSoftware><name>qPCR Lab</name><version>${esc(opts.app)}</version></dataCollectionSoftware>`);
     if (p.method) x.push(`<backgroundDeterminationMethod>${esc(p.method)}</backgroundDeterminationMethod>`);
-    x.push(`<cqDetectionMethod>${p.manualThreshold ? "manual" : "automated"} threshold and baseline settings</cqDetectionMethod>`);
+    x.push(`<cqDetectionMethod>${p.manualThreshold || levels.length ? "manual" : "automated"} threshold and baseline settings</cqDetectionMethod>`);
     x.push(`<pcrFormat><rows>${N_ROWS}</rows><columns>${N_COLS}</columns><rowLabel>ABC</rowLabel><columnLabel>123</columnLabel></pcrFormat>`);
     for (const w of wells.filter((w) => w.plate === k)) {
       const i = w.index, cq = p.an.cq[i], tm = p.an.tm[i];

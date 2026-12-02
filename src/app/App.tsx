@@ -59,7 +59,8 @@ export function App() {
         const pr = projectRuns.current.get(run.name);
         if (pr?.sha256 && sha256 && pr.sha256 !== sha256)
           notes.push(`${f.name} is not the same file the project was saved with (contents differ); its project settings were applied anyway.`);
-        loaded.push({ run, sha256, ...analyseRun(run, pr?.settings ?? DEFAULT_SETTINGS), layout: loadLayout(run.name), exclude: loadExcluded(run.name) });
+        const layout = loadLayout(run.name);
+        loaded.push({ run, sha256, ...analyseRun(run, pr?.settings ?? DEFAULT_SETTINGS, layout), layout, exclude: loadExcluded(run.name) });
       } catch (e) {
         errs.push(e instanceof Error ? e.message : `${f.name}: could not be read`);
       }
@@ -103,7 +104,7 @@ export function App() {
       const r = projectRuns.current.get(l.run.name);
       if (!r) return l;
       if (r.sha256 && l.sha256 && r.sha256 !== l.sha256) notes.push(`${l.run.name}: the open file differs from the one the project was saved with.`);
-      return { ...l, ...analyseRun(l.run, r.settings), layout: r.layout, exclude: new Set(r.excluded) };
+      return { ...l, ...analyseRun(l.run, r.settings, r.layout), layout: r.layout, exclude: new Set(r.excluded) };
     }));
     const openNames = new Set(runsRef.current.map((l) => l.run.name));
     const missing = project.runs.map((r) => r.name).filter((n) => !openNames.has(n));
@@ -122,7 +123,7 @@ export function App() {
   };
 
   const setLayout = (i: number) => (layout: Layout) => {
-    setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, layout } : r)));
+    setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, ...(r.settings.targetThresholds && analyseRun(r.run, r.settings, layout)), layout } : r)));
     saveLayout(runs[i].run.name, layout);
   };
 
@@ -132,9 +133,9 @@ export function App() {
   };
 
   const setSettings = (i: number, s: CorrectionSettings) =>
-    setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, ...analyseRun(r.run, s) } : r)));
+    setRuns((prev) => prev.map((r, k) => (k === i ? { ...r, ...analyseRun(r.run, s, r.layout) } : r)));
   const applySettingsToAll = (s: CorrectionSettings) =>
-    setRuns((prev) => prev.map((r) => ({ ...r, ...analyseRun(r.run, s) })));
+    setRuns((prev) => prev.map((r) => ({ ...r, ...analyseRun(r.run, s, r.layout) })));
 
   const closeRun = (i: number) => {
     setErrors([]);
@@ -233,7 +234,11 @@ export function App() {
           )}
           {tab === "qc" && (
             <QcView key={cur.run.name} an={cur.an} layout={cur.layout} report={report!} exclude={cur.exclude}
-              setExclude={setExclude(active)} qc={qc} setQc={setQc} />
+              cycles={cur.eff.cycles} onThreshold={(target, level) => {
+                const levels = { ...cur.settings.targetThresholds, [target]: level ?? 0 };
+                if (level === null) delete levels[target];
+                setSettings(active, { ...cur.settings, targetThresholds: Object.keys(levels).length ? levels : undefined });
+              }} setExclude={setExclude(active)} qc={qc} setQc={setQc} />
           )}
           {tab === "expression" && <Expression key={`${cur.run.name}|${projectGen}`} active={active} assays={assays}
             runs={exprRuns} choices={expr} setChoices={setExprPatch} />}
@@ -297,7 +302,7 @@ function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSet
     <section className="run">
       <div className="stats">
         <span><b>{amplified.length}</b> of 384 wells amplified</span>
-        <span>threshold <b>{an.threshold.toFixed(0)}</b> RFU{manual && <span className="chip warn-chip">manual</span>}</span>
+        <span>run threshold <b>{an.threshold.toFixed(0)}</b> RFU{Object.keys(settings.targetThresholds ?? {}).length > 0 && " (target overrides in QC)"}{manual && <span className="chip warn-chip">manual</span>}</span>
         <button className="linklike muted" onClick={() => setDialog(true)} title="Change corrections">
           corrections: {eff.wellFactors ? "instrument well factors + " : run.wellFactors ? "well factors off · " : ""}{baselineText(settings.baseline)}
         </button>
@@ -377,7 +382,7 @@ function RunView({ run, eff, an, layout, exclude, report, settings, nRuns, onSet
             <button onClick={() => setSel(new Set())} disabled={!sel.size}>Clear selection</button>
           </div>
           <PlateMap selected={sel} onHover={setHover} hovered={hover}
-            onSelect={(s, add) => setSel(add ? new Set([...sel, ...s]) : s)}
+            onSelect={setSel}
             cell={(i) => {
               const x = exclude.has(WELLS[i]) ? " excl-mark" : "";
               return Number.isNaN(an.cq[i]) ? { label: "", className: x.trim() || undefined }
