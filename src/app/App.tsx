@@ -4,6 +4,7 @@ import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
 import { Expression } from "./Expression";
+import type { MaestroFile } from "./RneChart";
 import { RunPicker } from "./RunPicker";
 import { CorrectionsDialog } from "./CorrectionsDialog";
 import { analyseRun, baselineText, DEFAULT_SETTINGS, type Analysed, type CorrectionSettings } from "./settings";
@@ -39,6 +40,8 @@ export function App() {
   // Gene expression tab choices: kept here so they survive tab and run switches and go into project files
   const [expr, setExpr] = useState<ExpressionChoices>(DEFAULT_EXPRESSION);
   const setExprPatch = useCallback((patch: Partial<ExpressionChoices>) => setExpr((c) => ({ ...c, ...patch })), []);
+  // CFX Maestro gene expression export shown in the Gene expression tab (in memory only)
+  const [maestro, setMaestro] = useState<MaestroFile | null>(null);
   const [projectGen, setProjectGen] = useState(0); // remounts the tab after a project is opened
   const setAssays = (a: Assay[]) => { setAssaysState(a); saveAssays(a); };
   const expectedTm = useMemo(
@@ -241,7 +244,7 @@ export function App() {
               }} setExclude={setExclude(active)} qc={qc} setQc={setQc} />
           )}
           {tab === "expression" && <Expression key={`${cur.run.name}|${projectGen}`} active={active} assays={assays}
-            runs={exprRuns} choices={expr} setChoices={setExprPatch} />}
+            runs={exprRuns} choices={expr} setChoices={setExprPatch} maestro={maestro} setMaestro={setMaestro} />}
         </main>
       )}
     </div>

@@ -33,7 +33,7 @@ export function ChartFrame({ name, controls, children }: {
   );
 }
 
-function niceTicks(lo: number, hi: number, n = 6): number[] {
+export function niceTicks(lo: number, hi: number, n = 6): number[] {
   const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw || 1));
   const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw;
   const out: number[] = [];

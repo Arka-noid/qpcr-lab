@@ -2,16 +2,16 @@ import { useMemo, useState } from "react";
 import {
   WELLS, combinePlates, conditionOf, sampleQuantities, standardCurves, geneExpressionOf, isLikelyReference, recordsFromPlate, suggestCalibrators,
   type Analysis, type Assay, type ChartKind, type EfficiencyMode, type ExpressionChoices, type ExpressionResult, type Layout,
-  type PlateInput, type QuantityResult, type Run,
+  type PlateInput, type QuantityResult, type Run, type Scaling, relativeNormalizedExpression,
 } from "../core";
 import { fmtQty } from "./PlateEditor";
 import { version } from "../../package.json";
 import { BarChart, BoxChart, ChartFrame, Clustergram, PlateHeatMap, ScatterChart, VolcanoChart, type ErrMode, type Scheme } from "./ExprCharts";
 import { RefGeneSelector } from "./RefGeneSelector";
+import { RneView, type MaestroFile, type RneData } from "./RneChart";
 import { downloadText } from "./storage";
 import { downloadRdml } from "./rdmlExport";
 
-const CTRL_GUESS = /ctrl|control|untreated|vehicle|mock|wt|baseline|dmso/i;
 const USABLE = new Set(["", "Unknown"]);
 
 
@@ -32,9 +32,12 @@ interface Props {
   // choices kept by the app (saved in project files); null fields fall back to defaults for the data shown
   choices: ExpressionChoices;
   setChoices: (patch: Partial<ExpressionChoices>) => void;
+  // a CFX Maestro gene expression export opened for the relative normalized expression chart
+  maestro: MaestroFile | null;
+  setMaestro: (m: MaestroFile | null) => void;
 }
 
-export function Expression({ runs, active, assays, choices: ch, setChoices: set }: Props) {
+export function Expression({ runs, active, assays, choices: ch, setChoices: set, maestro, setMaestro }: Props) {
   const cur = runs[active];
   const named = runs.filter((r) => Object.keys(r.layout).length);
   const studyKey = (ch.studyRuns ?? named.map((r) => r.name)).join("\n");
@@ -66,8 +69,10 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
   const defaultRefs = fromLib.length ? fromLib : targets.filter(isLikelyReference);
   const refs = ch.references && (ch.references.length === 0 || ch.references.some((t) => targets.includes(t))) ? ch.references : defaultRefs;
   const refsUsed = refs.filter((t) => targets.includes(t));
-  const control = ch.control !== null && (ch.control === "" || conditions.includes(ch.control)) ? ch.control
-    : conditions.find((c) => CTRL_GUESS.test(c)) ?? conditions[0] ?? "";
+  // automatic (null) or a saved control that is not in the data: no control
+  const control = ch.control !== null && conditions.includes(ch.control) ? ch.control : "";
+  // with a control, "unscaled" is control = 1; without one, "control = 1" falls back to unscaled
+  const scaling: Scaling = control ? (scaleTo === "none" ? "control" : scaleTo) : (scaleTo === "control" ? "none" : scaleTo);
   const mode: EfficiencyMode = ch.efficiency ?? (Object.keys(libEff).length ? "library" : "assume");
   // typed text stays here (it may be half a number); the parsed values go to the choices
   const [custom, setCustomText] = useState<Record<string, string>>(() =>
@@ -112,11 +117,9 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
 
   const res: ExpressionResult | null = useMemo(() => {
     if (!targets.length) return null;
-    const scaling = !control && scaleTo === "control" ? "average" : scaleTo;
     return geneExpressionOf(records, { references: refsUsed, controlCondition: control, efficiencies, excludeWells: exclude, tTest, scaling });
-  }, [records, refsUsed.join("|"), control, efficiencies, exclude, tTest, scaleTo]);
-  const scaleLabel = control && scaleTo === "control" ? `vs ${control}`
-    : `scaled to the ${!control && scaleTo === "control" ? "average" : scaleTo} sample`;
+  }, [records, refsUsed.join("|"), control, efficiencies, exclude, tTest, scaling]);
+  const scaleLabel = scaling === "control" ? `vs ${control}` : scaling === "none" ? "unscaled" : `scaled to the ${scaling} sample`;
 
   const dataName = study ? `study_${plates.length}_runs` : cur.name;
   const sourceCard = (
@@ -167,6 +170,22 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
     </div>
   );
 
+  // relative normalized expression from the Cq values: linear ratio and ±1 SEM per sample and gene
+  const rneBars = res ? relativeNormalizedExpression(res) : [];
+  const rawRne: RneData | null = res && rneBars.length
+    ? { targets: res.targets, samples: [...new Set(rneBars.map((b) => b.sample))].sort(natural), bars: rneBars } : null;
+  const rneNote = `RQ = E^(${control ? `mean Cq of ${control}` : "lowest mean Cq of the gene"} − sample mean Cq), with technical replicates `
+    + `averaged per gene and sample; divided by the geometric mean of the RQ of ${refsUsed.join(", ") || "the reference genes"}`
+    + `${scaling === "none" || scaling === "control" ? "" : `, then scaled to the ${scaling} sample`}. `
+    + "Error bars: ±1 SEM of the technical replicates, propagated as in CFX Maestro; none where a gene has a single well in a sample.";
+  const rneView = (name: string) => <RneView name={name} raw={rawRne} rawNote={rneNote} maestro={maestro} setMaestro={setMaestro} />;
+  const rneCard = (
+    <div className="card">
+      <h2>Relative normalized expression</h2>
+      {rneView(cur.name)}
+    </div>
+  );
+
   if (!targets.length) {
     return (
       <div className="expr">
@@ -175,6 +194,7 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
           <p><strong>Name the wells first.</strong> Gene expression needs each well's sample and target (and, for statistics,
             the condition each sample belongs to). Use the <em>Plate layout</em> tab.</p>
         </div>
+        {rneCard}
       </div>
     );
   }
@@ -217,7 +237,8 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
             <option value="">(no control)</option>
           </select>
           <h2 className="mt">Scale to</h2>
-          <select value={!control && scaleTo === "control" ? "average" : scaleTo} onChange={(e) => set({ scaleTo: e.target.value as typeof scaleTo })}>
+          <select value={scaling} onChange={(e) => set({ scaleTo: e.target.value as typeof scaleTo })}>
+            <option value="none" disabled={!!control}>Unscaled</option>
             <option value="control" disabled={!control}>Control = 1</option>
             <option value="highest">Highest sample = 1</option>
             <option value="lowest">Lowest sample = 1</option>
@@ -284,17 +305,20 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set 
         </details>
       )}
 
+      {!(res && res.conditions.length > 0) && rneCard}
       {res && res.conditions.length > 0 && (
         <>
           <div className="card">
             <div className="card-head">
-              <h2>Expression {scaleLabel} (normalised to {refsUsed.join(", ") || "–"})</h2>
+              <h2>{chart === "rne" ? "Relative normalized expression" : "Expression"}
+                {chart === "rne" && maestro && (maestro.show || !rawRne) ? " (Maestro export)" : ` ${scaleLabel} (normalised to ${refsUsed.join(", ") || "–"})`}</h2>
               <nav className="seg" role="tablist">
-                {([["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["scatter", "Scatter"], ["cluster", "Clustergram"], ["heatmap", "Heat map"]] as [ChartKind, string][]).map(([k, l]) => (
+                {([["rne", "Relative normalized expression"], ["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["scatter", "Scatter"], ["cluster", "Clustergram"], ["heatmap", "Heat map"]] as [ChartKind, string][]).map(([k, l]) => (
                   <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => set({ chart: k })}>{l}</button>
                 ))}
               </nav>
             </div>
+            {chart === "rne" && rneView(dataName)}
             {chart === "bar" && (
               <ChartFrame name={`${dataName}_bar`} controls={<>
                 <label>Error bars <select value={errMode} onChange={(e) => set({ errorBars: e.target.value as ErrMode })}>

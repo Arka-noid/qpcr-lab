@@ -216,10 +216,11 @@ export function layoutFromCsv(text: string): ImportResult {
   return { layout, wells: Object.keys(layout).length, skipped };
 }
 
-function parseDelimited(text: string): string[][] {
+/** Split delimited text into rows (quotes as in CSV). Without `delim`, the most frequent of , ; tab in the first lines. */
+export function parseDelimited(text: string, delim?: string): string[][] {
   const clean = text.replace(/^﻿/, "");
   const firstLines = clean.split(/\r?\n/).slice(0, 30).join("\n");
-  const delim = [",", ";", "\t"].sort((a, b) => count(firstLines, b) - count(firstLines, a))[0];
+  delim ??= [",", ";", "\t"].sort((a, b) => count(firstLines, b) - count(firstLines, a))[0];
   const out: string[][] = [];
   let row: string[] = [], cell = "", quoted = false;
   for (let i = 0; i < clean.length; i++) {

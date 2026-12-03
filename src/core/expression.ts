@@ -5,7 +5,8 @@
 //   1. Technical replicates: mean Cq per (sample, target). Only wells typed
 //      Unknown (or untyped) with a Cq are used; NTC/NRT/Standard/Empty are not.
 //   2. For each target t:   RQ_t(s) = E_t ^ (Cq_t(control) - Cq_t(s))
-//      where Cq_t(control) is the mean over the control condition's samples.
+//      where Cq_t(control) is the mean over the control condition's samples;
+//      without a control, the lowest sample mean Cq of t (CFX Maestro's Cq(min)).
 //   3. Normalise to the reference genes:  NRQ(s) = RQ_t(s) / geomean_r RQ_r(s)
 //      (done on a log2 scale). With E = 2 for every target this is 2^-ΔΔCq.
 //   4. Biological level: samples are grouped by condition; mean and SD of
@@ -15,7 +16,9 @@
 // Works on well records, so wells from several plates can be pooled (see
 // study.ts for inter-run calibration); geneExpression() is the one-plate form.
 // Technical error (from replicate SDs) is propagated per sample as an SE of
-// log2 NRQ.
+// log2 NRQ. In linear terms this is CFX Maestro's / qbase's propagation with
+// SEMs of Cq: SEM(NE) = NE * sqrt((ln E_t SE_t)^2 + sum_r (ln E_r SE_r / n_refs)^2),
+// i.e. NE * ln 2 * seLog2 (see relativeNormalizedExpression).
 
 import { WELLS } from "./plate";
 import { benjaminiHochberg, meanCI, shapiroWilk, studentTTest, tukeyHSD } from "./stats";
@@ -86,13 +89,17 @@ export interface ExpressionOptions {
   /**
    * How expression is scaled per target (CFX Maestro's options): "control" (default when a
    * control condition is given: control = 1), or "highest" / "lowest" / "average" (geometric
-   * mean) sample = 1, for data without a control (controlCondition ""). p-values against a
-   * control need one; ANOVA and Tukey do not depend on the scaling.
+   * mean) sample = 1, for data without a control (controlCondition ""), or "none" (unscaled:
+   * without a control each target's RQ is relative to its lowest sample mean Cq; with a control
+   * it is the same as "control"). p-values against a control need one; ANOVA and Tukey do not
+   * depend on the scaling.
    */
-  scaling?: "control" | "highest" | "lowest" | "average";
+  scaling?: Scaling;
   /** Confidence level for group intervals (default 0.95). */
   ciLevel?: number;
 }
+
+export type Scaling = "control" | "highest" | "lowest" | "average" | "none";
 
 export interface TargetAnova {
   target: string;
@@ -178,7 +185,8 @@ export function geneExpressionOf(records: WellRecord[], opts: ExpressionOptions)
   for (const t of allTargets) {
     const vals = ctrlSamples.map((s) => get(s, t)).filter((r): r is ReplicateStat => !!r && r.n > 0);
     if (!vals.length) continue;
-    const m = vals.reduce((a, r) => a + r.meanCq, 0) / vals.length;
+    // without a control: Cq(min), the lowest sample mean Cq (the scalings below shift it anyway)
+    const m = noControl ? Math.min(...vals.map((r) => r.meanCq)) : vals.reduce((a, r) => a + r.meanCq, 0) / vals.length;
     const se = vals.length > 1
       ? Math.sqrt(vals.reduce((s, r) => s + (r.meanCq - m) ** 2, 0) / (vals.length - 1) / vals.length)
       : vals[0].sd / Math.sqrt(vals[0].n);
@@ -218,7 +226,7 @@ export function geneExpressionOf(records: WellRecord[], opts: ExpressionOptions)
   }
 
   const scaling = opts.scaling ?? (noControl ? "average" : "control");
-  if (scaling !== "control") {
+  if (scaling !== "control" && scaling !== "none") {
     for (const t of targets) {
       const rows = sampleRows.filter((r) => r.target === t && Number.isFinite(r.log2Nrq));
       if (!rows.length) continue;
@@ -328,6 +336,28 @@ export function lgamma(x: number): number {
   for (let i = 0; i < 8; i++) s += g[i] / (x + i + 1);
   const t = x + 7.5;
   return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(s);
+}
+
+/** One bar of the relative normalized expression chart: linear ratio and its ±1 SEM (NaN = none). */
+export interface RneBar {
+  target: string;
+  sample: string;
+  condition: string;
+  value: number;
+  sem: number;
+}
+
+/**
+ * Relative normalized expression per sample and target, on a linear scale, from a result of
+ * geneExpressionOf: NE = 2^log2Nrq and SEM(NE) = NE * ln 2 * seLog2 (technical replicates
+ * propagated as in CFX Maestro). Samples without a value are left out; SEM is NaN when a
+ * replicate group has a single well.
+ */
+export function relativeNormalizedExpression(res: ExpressionResult): RneBar[] {
+  return res.samples.filter((s) => Number.isFinite(s.log2Nrq)).map((s) => {
+    const value = 2 ** s.log2Nrq;
+    return { target: s.target, sample: s.sample, condition: s.condition, value, sem: Number.isFinite(s.seLog2) ? value * Math.LN2 * s.seLog2 : NaN };
+  });
 }
 
 function natural(a: string, b: string): number {

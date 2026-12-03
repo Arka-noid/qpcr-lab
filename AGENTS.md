@@ -77,7 +77,8 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
     RDML 1.3 export (zip with rdml_data.xml); `qc.ts` replicate statistics and
     QC rules (TypeScript only, like expression); `suggest.ts` naming helpers (plate-structure
     detection from melt peaks, assay library matching/learning/CSV, reference-gene list;
-    TypeScript only); `numeric.ts` NumPy/pandas-exact helpers
+    TypeScript only); `maestro.ts` reads CFX Maestro gene expression exports (Expression,
+    Expression SEM; decimal commas); `numeric.ts` NumPy/pandas-exact helpers
     (gradient, rolling mean, polyfit, half-even rounding).
 - `src/app/` — React UI: `App.tsx` (runs, tabs, Results view), `RunPicker.tsx` (run
   dropdown, close runs), `settings.ts` (per-run correction settings; all analysis goes
@@ -85,7 +86,8 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   exclusion), `PlateEditor.tsx` (name suggestions, Tm hint), `StructureCard.tsx` ("suggest
   layout from the data"), `AssayLibraryDialog.tsx`, `Expression.tsx` (single run or gene study,
   charts, ANOVA), `ExprCharts.tsx` (bar, box, volcano, scatter,
-  clustergram, plate heat map), `RefGeneSelector.tsx`,
+  clustergram, plate heat map), `RneChart.tsx` (relative normalized expression: one panel per
+  gene, from Cq or a Maestro export), `RefGeneSelector.tsx`,
   `chartExport.ts` (SVG / PNG at any scale, in the browser), `rdmlExport.ts`, `StdCurve.tsx` (standard
   curve card in Results), `CurveChart.tsx` (canvas, no chart
   library; hover, click-select, box zoom, draggable threshold), `PlateMap.tsx`, `storage.ts`
@@ -142,6 +144,14 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   samples; log2 NRQ = log2 RQ_target − mean(log2 RQ_refs). t-test on log2 values: Welch by
   default, Student (pooled variance) as Maestro uses; not corrected. ANOVA per target with
   Benjamini-Hochberg across targets and Tukey HSD between conditions (Maestro's ANOVA tab).
+- **Relative normalized expression** (default chart; her request): defaults Control = None and
+  Scaling = Unscaled. Without a control, RQ = E^(lowest sample mean Cq of the gene − sample mean
+  Cq) (Maestro's Cq(min)); NE = RQ_target / geometric mean of the references' RQ; linear,
+  zero-based bars per sample, one stacked panel per gene, same sample order and colours.
+  ±1 SEM = Maestro/qbase propagation of the replicates' Cq SEM (NE·√((ln E_t·SE_t)² +
+  Σ(ln E_r·SE_r/n_refs)²)); no error bar where a group has one well. A Maestro export is plotted
+  as read (Expression, Expression SEM), never recalculated, and kept in memory only. The
+  tables and CSV export are unchanged.
 - **Gene study**: calibrators = samples (same name + condition) with a Cq on every plate,
   detected automatically as in Maestro; per target and plate, Cq shifts so the calibrators'
   mean sits at their mean over plates. Targets without a shared calibrator are pooled
@@ -157,7 +167,7 @@ uv run --with numpy --with pandas python reference/export_reference.py RUN.zpcr 
   means, normalised = quantity / geometric mean of the sample's reference quantities (only
   when every reference has a curve), wells outside the standards' Cq range flagged as
   extrapolated. Also in the expression CSV.
-- **Scaling** (Maestro's options): control = 1, or highest / lowest / geometric-mean sample
+- **Scaling** (Maestro's options): unscaled (default), control = 1, or highest / lowest / geometric-mean sample
   = 1 per target when there is no control (control condition "(no control)"); the shift does
   not change t-tests, ANOVA or Tukey; without a control there are no p-values vs control.
 - **Project files** (`*.qpcr.json`, format `qpcr-lab-project` v2): per run name + SHA-256

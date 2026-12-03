@@ -6,6 +6,7 @@
 
 import { DEFAULT_ANALYSIS, type AnalysisOptions } from "./analysis";
 import { WELL_TYPES, normaliseWell, type Layout, type WellInfo, type WellType } from "./layout";
+import type { Scaling } from "./expression";
 import { DEFAULT_QC, type QcSettings } from "./qc";
 import type { Assay } from "./suggest";
 
@@ -29,7 +30,7 @@ export interface ProjectRun {
 }
 
 export const EFFICIENCY_MODES = ["assume", "measured", "standard", "library", "custom"] as const;
-export const CHART_KINDS = ["bar", "box", "volcano", "scatter", "cluster", "heatmap"] as const;
+export const CHART_KINDS = ["rne", "bar", "box", "volcano", "scatter", "cluster", "heatmap"] as const;
 export type EfficiencyMode = (typeof EFFICIENCY_MODES)[number];
 export type ChartKind = (typeof CHART_KINDS)[number];
 
@@ -39,8 +40,8 @@ export interface ExpressionChoices {
   studyRuns: string[] | null;        // null = every open run with a layout
   calibrators: string[] | null;      // null = every detected calibrator
   references: string[] | null;       // null = library reference flags, else names that look like reference genes
-  control: string | null;            // null = guessed from the condition names; "" = no control
-  scaleTo: "control" | "highest" | "lowest" | "average";
+  control: string | null;            // null = automatic, which is no control; "" = no control
+  scaleTo: Scaling;                  // "none" = unscaled (the default)
   tTest: "welch" | "student";
   efficiency: EfficiencyMode | null; // null = "library" if the library has efficiencies, else "assume"
   customEfficiencies: Record<string, number>;
@@ -58,8 +59,8 @@ export interface ExpressionChoices {
 }
 
 export const DEFAULT_EXPRESSION: ExpressionChoices = {
-  source: "run", studyRuns: null, calibrators: null, references: null, control: null, scaleTo: "control", tTest: "welch",
-  efficiency: null, customEfficiencies: {}, chart: "bar", errorBars: "sd", errorMultiple: 1, foldThreshold: 2, pThreshold: 0.05,
+  source: "run", studyRuns: null, calibrators: null, references: null, control: null, scaleTo: "none", tTest: "welch",
+  efficiency: null, customEfficiencies: {}, chart: "rne", errorBars: "sd", errorMultiple: 1, foldThreshold: 2, pThreshold: 0.05,
   volcanoCondition: "", clusterBy: "both", colours: "red-green", scatterX: "", scatterY: "", heatPlate: "",
 };
 
@@ -139,7 +140,7 @@ function cleanExpression(v: unknown): ExpressionChoices {
     calibrators: names(v.calibrators),
     references: names(v.references),
     control: typeof v.control === "string" ? str(v.control) : null,
-    scaleTo: oneOf(v.scaleTo, ["control", "highest", "lowest", "average"], d.scaleTo),
+    scaleTo: oneOf(v.scaleTo, ["control", "highest", "lowest", "average", "none"], d.scaleTo),
     tTest: oneOf(v.tTest, ["welch", "student"], d.tTest),
     efficiency: (EFFICIENCY_MODES as readonly unknown[]).includes(v.efficiency) ? (v.efficiency as EfficiencyMode) : null,
     customEfficiencies: custom,
