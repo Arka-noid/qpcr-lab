@@ -4,7 +4,7 @@ import { CurveChart } from "./CurveChart";
 import { PlateMap } from "./PlateMap";
 import { PlateEditor } from "./PlateEditor";
 import { Expression } from "./Expression";
-import type { MaestroFile } from "./RneChart";
+import { RneView, type MaestroFile } from "./RneChart";
 import { RunPicker } from "./RunPicker";
 import { CorrectionsDialog } from "./CorrectionsDialog";
 import { analyseRun, baselineText, DEFAULT_SETTINGS, type Analysed, type CorrectionSettings } from "./settings";
@@ -203,6 +203,11 @@ export function App() {
             Reads raw run files from Bio-Rad CFX384 instruments (single dye channel), applies the instrument's well
             factors, calls Cq, efficiency and melt peaks, and computes relative gene expression once wells are named.
           </p>
+          <section className="card">
+            <h2>Gene expression</h2>
+            <RneView name="gene_expression" raw={null} rawNote="Open a Maestro expression CSV or text export here, or open a run and use the Gene expression tab."
+              maestro={maestro} setMaestro={setMaestro} />
+          </section>
           <p className="muted small">
             Maestro .pcrd files are encrypted and cannot be opened. Not affiliated with or endorsed by Bio-Rad.
             For research use only. Plate layouts, excluded wells and the assay library are remembered in this browser only{" "}

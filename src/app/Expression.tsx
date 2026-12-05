@@ -171,13 +171,15 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set,
   );
 
   // relative normalized expression from the Cq values: linear ratio and ±1 SEM per sample and gene
-  const rneBars = res ? relativeNormalizedExpression(res) : [];
-  const rawRne: RneData | null = res && rneBars.length
-    ? { targets: res.targets, samples: [...new Set(rneBars.map((b) => b.sample))].sort(natural), bars: rneBars } : null;
-  const rneNote = `RQ = E^(${control ? `mean Cq of ${control}` : "lowest mean Cq of the gene"} − sample mean Cq), with technical replicates `
-    + `averaged per gene and sample; divided by the geometric mean of the RQ of ${refsUsed.join(", ") || "the reference genes"}`
-    + `${scaling === "none" || scaling === "control" ? "" : `, then scaled to the ${scaling} sample`}. `
-    + "Error bars: ±1 SEM of the technical replicates, propagated as in CFX Maestro; none where a gene has a single well in a sample.";
+  const unscaled = useMemo(() => {
+    if (!res || (!control && scaling === "none")) return res;
+    return geneExpressionOf(records, { references: refsUsed, controlCondition: "", efficiencies, excludeWells: exclude, scaling: "none" });
+  }, [res, control, scaling, records, refsUsed.join("|"), efficiencies, exclude]);
+  const rneBars = unscaled ? relativeNormalizedExpression(unscaled) : [];
+  const rawRne: RneData | null = unscaled && rneBars.length
+    ? { targets: unscaled.targets, samples: [...new Set(rneBars.map((b) => b.sample))].sort(natural), bars: rneBars } : null;
+  const rneNote = `Per-sample expression uses the lowest mean Cq for each gene and the selected references (${refsUsed.join(", ") || "none"}). `
+    + "Error bars show ±1 propagated technical SEM where available. Select a control and use Fold change for the separate control comparison.";
   const rneView = (name: string) => <RneView name={name} raw={rawRne} rawNote={rneNote} maestro={maestro} setMaestro={setMaestro} />;
   const rneCard = (
     <div className="card">
@@ -311,9 +313,9 @@ export function Expression({ runs, active, assays, choices: ch, setChoices: set,
           <div className="card">
             <div className="card-head">
               <h2>{chart === "rne" ? "Relative normalized expression" : "Expression"}
-                {chart === "rne" && maestro && (maestro.show || !rawRne) ? " (Maestro export)" : ` ${scaleLabel} (normalised to ${refsUsed.join(", ") || "–"})`}</h2>
+                {chart === "rne" ? (maestro && (maestro.show || !rawRne) ? " (Maestro export)" : "") : ` ${scaleLabel} (normalised to ${refsUsed.join(", ") || "–"})`}</h2>
               <nav className="seg" role="tablist">
-                {([["rne", "Relative normalized expression"], ["bar", "Bar"], ["box", "Box"], ["volcano", "Volcano"], ["scatter", "Scatter"], ["cluster", "Clustergram"], ["heatmap", "Heat map"]] as [ChartKind, string][]).map(([k, l]) => (
+                {([["rne", "Relative normalized expression"], ["bar", "Fold change"], ["box", "Box"], ["volcano", "Volcano"], ["scatter", "Scatter"], ["cluster", "Clustergram"], ["heatmap", "Heat map"]] as [ChartKind, string][]).map(([k, l]) => (
                   <button key={k} role="tab" aria-selected={chart === k} className={chart === k ? "active" : ""} onClick={() => set({ chart: k })}>{l}</button>
                 ))}
               </nav>

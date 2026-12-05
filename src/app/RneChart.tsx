@@ -108,6 +108,19 @@ export function RneView({ name, raw, rawNote, maestro, setMaestro }: {
 }) {
   const useMaestro = !!maestro && (maestro.show || !raw);
   const data = useMaestro ? maestroRne(maestro!.data) : raw;
+  const baseName = useMaestro ? maestro!.name.replace(/\.[^.]*$/, "") : name;
+  const exportExcel = async () => {
+    if (!data) return;
+    try {
+      const { default: writeExcel } = await import("write-excel-file/browser");
+      const rows = data.bars.map(b => [b.target, b.sample, b.value, Number.isFinite(b.sem) ? b.sem : null]);
+      await writeExcel([["Gene", "Sample", "Expression", "Expression SEM"], ...rows], {
+        sheet: "Gene expression", columns: [22, 24, 20, 20].map(width => ({ width })),
+      }).toFile(`${baseName}_relative_normalized_expression.xlsx`);
+    } catch (e) {
+      alert(`Could not export gene expression: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
   const open = async (f: File) => {
     try {
       setMaestro({ name: f.name, data: maestroExpressionFromCsv(await f.text()), show: true });
@@ -126,6 +139,7 @@ export function RneView({ name, raw, rawNote, maestro, setMaestro }: {
           Open Maestro export…
           <input type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) open(f); e.target.value = ""; }} />
         </label>
+        {data && data.bars.length > 0 && <button onClick={exportExcel}>Export Excel (.xlsx)</button>}
         {maestro && <button className="linklike" onClick={() => setMaestro(null)}>close export</button>}
       </>}>
         {(ref) => data && data.bars.length
